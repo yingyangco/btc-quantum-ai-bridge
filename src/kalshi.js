@@ -21,8 +21,15 @@ export class KalshiFeed{
   constructor(c,q){this.c=c;this.q=q;this.ws=null;this.books=new Map();this.stopping=false;this.seq=new Map();this.id=1;this.subscribedBooks=new Set();}
   authHeaders(){const ts=Date.now().toString();return {"KALSHI-ACCESS-KEY":this.c.kalshiKeyId,"KALSHI-ACCESS-TIMESTAMP":ts,"KALSHI-ACCESS-SIGNATURE":signRequest(this.c.kalshiPrivateKey,ts)};}
   async discoverMarkets(){const u=this.c.kalshiBase+"/markets?series_ticker="+encodeURIComponent(this.c.kalshiSeries)+"&status=open&limit=100";const r=await fetch(u);if(!r.ok)throw new Error("Kalshi discovery HTTP "+r.status);const d=await r.json();return(d.markets||[]).map(x=>x.ticker).filter(Boolean);}
+  subscribeMarketData(markets){
+    const fresh=markets.filter(x=>x.startsWith(this.c.kalshiSeries+"-")&&!this.subscribedMarketData?.has(x));
+    if(!fresh.length||!this.ws||this.ws.readyState!==WebSocket.OPEN)return;
+    this.subscribedMarketData ||= new Set();
+    fresh.forEach(x=>this.subscribedMarketData.add(x));
+    this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["ticker","trade"],market_tickers:fresh}}));
+  }
   subscribeBooks(markets){
-    const fresh=markets.filter(x=>!this.subscribedBooks.has(x));if(!fresh.length||!this.ws||this.ws.readyState!==WebSocket.OPEN)return;
+    const fresh=markets.filter(x=>x.startsWith(this.c.kalshiSeries+"-")&&!this.subscribedBooks.has(x));if(!fresh.length||!this.ws||this.ws.readyState!==WebSocket.OPEN)return;
     fresh.forEach(x=>this.subscribedBooks.add(x));
     this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["orderbook_delta"],market_tickers:fresh}}));
   }
@@ -40,8 +47,9 @@ export class KalshiFeed{
     return new Promise((resolve,reject)=>{
       this.ws=new WebSocket(this.c.kalshiWs,{headers:this.authHeaders()});let opened=false;
       this.ws.on("open",()=>{
-        opened=true;state.kalshi.connected=true;state.kalshi.error=null;this.subscribedBooks.clear();
-        this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["ticker","trade","market_lifecycle_v2"]}}));
+        opened=true;state.kalshi.connected=true;state.kalshi.error=null;this.subscribedBooks.clear();this.subscribedMarketData=new Set();
+        this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["market_lifecycle_v2"]}}));
+        this.subscribeMarketData(markets);
         this.subscribeBooks(markets);
       });
       this.ws.on("message",raw=>{
@@ -58,7 +66,7 @@ export class KalshiFeed{
           }else if(type==="orderbook_snapshot"||type==="orderbook_delta")this.handleBook(type,d,m.seq??d.seq);
           else if(type==="market_lifecycle_v2"){
             const t=d.market_ticker,evt=d.event_type||d.status;
-            if(t&&(evt==="created"||evt==="activated"||evt==="open")){if(!state.kalshi.markets.includes(t))state.kalshi.markets.push(t);this.subscribeBooks([t]);}
+            if(t&&t.startsWith(this.c.kalshiSeries+"-")&&(evt==="created"||evt==="activated"||evt==="open")){if(!state.kalshi.markets.includes(t))state.kalshi.markets.push(t);this.subscribeMarketData([t]);this.subscribeBooks([t]);}
           }
         }catch(e){state.kalshi.error="message parse: "+e.message;}
       });
