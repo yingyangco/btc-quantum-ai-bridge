@@ -7,7 +7,7 @@ export class IngestQueue {
   addOrderbook(b){this.books.push(b);if(this.books.length>100)this.books.shift();}
   async post(body){
     if(!this.c.ingestConfigured)throw new Error("Hatchable ingest is not configured: set HATCHABLE_INGEST_URL and MARKET_INGEST_SECRET in Railway.");
-    const r=await fetch(this.c.ingestUrl,{method:"POST",headers:{"content-type":"application/json","x-ingest-secret":this.c.ingestSecret},body:JSON.stringify(body),signal:AbortSignal.timeout(12000)});
+    const r=await fetch(this.c.ingestUrl,{method:"POST",headers:{"content-type":"application/json","x-ingest-secret":encodeURIComponent(this.c.ingestSecret)},body:JSON.stringify(body),signal:AbortSignal.timeout(12000)});
     if(!r.ok)throw new Error(`Hatchable ingest HTTP ${r.status}: ${(await r.text()).slice(0,240)}`);
     return r.json();
   }
