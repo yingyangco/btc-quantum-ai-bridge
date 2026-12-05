@@ -33,6 +33,48 @@ export class KalshiFeed{
     fresh.forEach(x=>this.subscribedBooks.add(x));
     this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["orderbook_delta"],market_tickers:fresh}}));
   }
+  recordCfBenchmark({value,sourceMs,receivedAt,avg60,count,avgStart,avgEnd,closeAvg,closeCount,raw,source="kalshi_cf"}){
+    if(!(value>0)||!Number.isFinite(sourceMs))return;
+    const receivedIso=new Date(receivedAt||Date.now()).toISOString();
+    state.cfbenchmarks.connected=true;
+    state.cfbenchmarks.lastMessageAt=receivedIso;
+    state.cfbenchmarks.lastValue=value;
+    state.cfbenchmarks.lastAverage=avg60;
+    state.cfbenchmarks.averageCount=count||0;
+    state.cfbenchmarks.lastError=null;
+    state.cfbenchmarks.source=source;
+    this.q.addTick({source:"kalshi_cf",symbol:"BTC-BRTI",price:value,size:0,side:"index",event_ts:new Date(sourceMs).toISOString(),payload:{transport_source:source,index_id:"BRTI",avg_60s:avg60,avg_60s_count:count||0,avg_60s_start_ms:avgStart??null,avg_60s_end_exclusive_ms:avgEnd??null,close_avg_60s:closeAvg??null,close_avg_count:closeCount??null,received_at:receivedIso,raw}});
+  }
+  async pollCfRest(){
+    if(this.cfRestBusy||!this.c.kalshiConfigured)return;
+    const now=Date.now(),last=Date.parse(state.cfbenchmarks.lastMessageAt||"");
+    if(Number.isFinite(last)&&now-last<5000)return;
+    if(now-this.lastCfRestPollAt<5000)return;
+    this.cfRestBusy=true;
+    this.lastCfRestPollAt=now;
+    try{
+      const path="/trade-api/v2/cfbenchmarks/values";
+      const url=this.c.kalshiBase+"/cfbenchmarks/values?id=BRTI&maxResolution=PER_SECOND";
+      const r=await fetch(url,{headers:{...this.authHeaders(path),accept:"application/json"},signal:AbortSignal.timeout(8000)});
+      if(!r.ok)throw new Error("Kalshi CF REST fallback HTTP "+r.status);
+      const body=await r.json(),root=body.data||body,payload=root.payload;
+      if(root.error)throw new Error("CF REST fallback: "+root.error);
+      const points=Array.isArray(payload)?payload:(Array.isArray(payload?.values)?payload.values:[]);
+      const valid=points.map(x=>({time:Number(x.time),value:Number(x.value)})).filter(x=>Number.isFinite(x.time)&&x.value>0).sort((a,b)=>a.time-b.time);
+      const latest=valid.at(-1);
+      if(!latest)throw new Error("CF REST fallback returned no BRTI values");
+      const prior=valid.filter(x=>x.time>=latest.time-60000&&x.time<latest.time);
+      const avg=prior.length?prior.reduce((sum,x)=>sum+x.value,0)/prior.length:latest.value;
+      const fresh=Date.now()-latest.time;
+      if(fresh>10000||prior.length<45)throw new Error("CF REST fallback data stale or 60-second window under-populated ("+prior.length+"/60)");
+      this.recordCfBenchmark({value:latest.value,sourceMs:latest.time,receivedAt:Date.now(),avg60:avg,count:prior.length,avgStart:latest.time-60000,avgEnd:latest.time,raw:{source:"kalshi_cf_rest_fallback",time:latest.time,value:String(latest.value),serverTime:root.serverTime,points:valid.length},source:"kalshi_cf_rest"});
+      state.cfbenchmarks.restFallbackAt=new Date().toISOString();
+    }catch(e){
+      state.cfbenchmarks.lastError=e.message;
+    }finally{
+      this.cfRestBusy=false;
+    }
+  }
   async run(){
     state.kalshi.configured=this.c.kalshiConfigured;
     this.cfWatchdog=setInterval(()=>this.pollCfRest().catch(()=>{}),2000);this.cfWatchdog.unref?.();
