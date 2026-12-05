@@ -16,15 +16,15 @@ export class IngestQueue {
   }
   async flush(){
     if(this.running||!this.c.ingestConfigured)return;
-    const candles=[...this.candles.values()],ticks=this.ticks.splice(0,this.c.maxTicks),orderbooks=this.books.splice(0);
+    const candleEntries=[...this.candles.entries()].slice(0,500),candles=candleEntries.map(([,c])=>c),ticks=this.ticks.splice(0,this.c.maxTicks),orderbooks=this.books.splice(0);
     if(!candles.length&&!ticks.length&&!orderbooks.length)return;
-    this.candles.clear();this.running=true;const started=Date.now();
+    this.running=true;const started=Date.now();
     try{
       await this.post({candles,ticks,orderbooks});
+      for(const [key] of candleEntries)this.candles.delete(key);
       state.ingest.lastSuccessAt=new Date().toISOString();state.ingest.lastError=null;state.ingest.batches++;state.ingest.lastLatencyMs=Date.now()-started;
     }catch(e){
       state.ingest.lastError=e.message;state.ingest.failedBatches++;
-      for(const c of candles)this.candles.set([c.source,c.symbol,c.timeframe,c.open_ts].join(":"),c);
       this.ticks=[...ticks,...this.ticks].slice(-this.c.maxTicks*10);this.books=[...orderbooks,...this.books].slice(-100);
       throw e;
     }finally{this.running=false;}
