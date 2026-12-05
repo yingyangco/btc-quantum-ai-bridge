@@ -5,9 +5,9 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const num=(v,d=0)=>Number.isFinite(Number(v))?Number(v):d;
 const iso=v=>{if(v==null)return new Date().toISOString();const n=Number(v);if(Number.isFinite(n)&&n>0)return new Date(n<1e12?n*1000:n).toISOString();const d=new Date(v);return Number.isNaN(d.getTime())?new Date().toISOString():d.toISOString();};
 const prob=v=>{const n=num(v);return n>1?n/100:n;};
-function signRequest(pem,ts){
+function signRequest(pem,ts,path="/trade-api/ws/v2"){
   const key=createPrivateKey(pem);
-  const message=Buffer.from(ts+"GET/trade-api/ws/v2","utf8");
+  const message=Buffer.from(ts+"GET"+path,"utf8");
   if(key.asymmetricKeyType==="ed25519"||key.asymmetricKeyType==="ed448"){
     return sign(null,message,key).toString("base64");
   }
@@ -18,8 +18,8 @@ function signRequest(pem,ts){
   throw new Error("Unsupported Kalshi private key type: "+String(key.asymmetricKeyType||"unknown"));
 }
 export class KalshiFeed{
-  constructor(c,q){this.c=c;this.q=q;this.ws=null;this.books=new Map();this.stopping=false;this.seq=new Map();this.id=1;this.subscribedBooks=new Set();}
-  authHeaders(){const ts=Date.now().toString();return {"KALSHI-ACCESS-KEY":this.c.kalshiKeyId,"KALSHI-ACCESS-TIMESTAMP":ts,"KALSHI-ACCESS-SIGNATURE":signRequest(this.c.kalshiPrivateKey,ts)};}
+  constructor(c,q){this.c=c;this.q=q;this.ws=null;this.books=new Map();this.stopping=false;this.seq=new Map();this.id=1;this.subscribedBooks=new Set();this.lastCfRestPollAt=0;this.cfRestBusy=false;this.cfWatchdog=null;}
+  authHeaders(path="/trade-api/ws/v2"){const ts=Date.now().toString();return {"KALSHI-ACCESS-KEY":this.c.kalshiKeyId,"KALSHI-ACCESS-TIMESTAMP":ts,"KALSHI-ACCESS-SIGNATURE":signRequest(this.c.kalshiPrivateKey,ts,path)};}
   async discoverMarkets(){const u=this.c.kalshiBase+"/markets?series_ticker="+encodeURIComponent(this.c.kalshiSeries)+"&status=open&limit=100";const r=await fetch(u);if(!r.ok)throw new Error("Kalshi discovery HTTP "+r.status);const d=await r.json();return(d.markets||[]).map(x=>x.ticker).filter(Boolean);}
   subscribeMarketData(markets){
     const fresh=markets.filter(x=>x.startsWith(this.c.kalshiSeries+"-")&&!this.subscribedMarketData?.has(x));
@@ -35,6 +35,7 @@ export class KalshiFeed{
   }
   async run(){
     state.kalshi.configured=this.c.kalshiConfigured;
+    this.cfWatchdog=setInterval(()=>this.pollCfRest().catch(()=>{}),2000);this.cfWatchdog.unref?.();
     if(!this.c.kalshiConfigured){state.kalshi.error="Kalshi feed not configured; add API key ID and PEM in Railway variables.";return;}
     let delay=1000;
     while(!this.stopping){
@@ -62,15 +63,16 @@ export class KalshiFeed{
             const indexId=d.index_id||d.indexId;
             if(indexId==="BRTI"){
               let raw={};try{raw=typeof d.data==="string"?JSON.parse(d.data):d.data||{};}catch{}
-              const value=num(d.value??raw.value_usd??raw.value??raw.price??raw.index_value);
+              const value=num(raw.value??raw.value_usd??d.value??d.value_usd??d.price??d.index_value);
               const avg=d.avg_60s_data||{},closeAvg=d.last_60s_windowed_average_15min||null;
-              const sourceMs=num(d.ts_ms??d.source_ts_ms??raw.source_ts_ms??raw.timestamp_ms??raw.ts_ms??d.received_at,Date.now());
-              if(value>0){
-                const receivedAt=new Date(num(d.received_at,Date.now())).toISOString();
-                state.cfbenchmarks.connected=true;state.cfbenchmarks.lastMessageAt=receivedAt;state.cfbenchmarks.lastValue=value;state.cfbenchmarks.lastAverage=num(avg.value,null);state.cfbenchmarks.averageCount=num(avg.window_size,0);state.cfbenchmarks.lastError=null;
-                this.q.addTick({source:"kalshi_cf",symbol:"BTC-BRTI",price:value,size:0,side:"index",event_ts:iso(sourceMs),payload:{index_id:"BRTI",avg_60s:num(avg.value,null),avg_60s_count:num(avg.window_size,0),avg_60s_start_ms:num(avg.window_start_ts_ms,null),avg_60s_end_exclusive_ms:num(avg.window_end_ts_exclusive,null),close_avg_60s:closeAvg?num(closeAvg.value,null):null,close_avg_count:closeAvg?num(closeAvg.window_size,0):null,received_at:receivedAt,raw}});
-              }
+              const sourceMs=num(raw.time??d.source_ts_ms??d.ts_ms??d.received_at,Date.now());
+              const receivedAt=num(d.received_at,Date.now());
+              this.recordCfBenchmark({value,sourceMs,receivedAt,avg60:num(avg.value,null),count:num(avg.window_size,0),avgStart:num(avg.window_start_ts_ms,null),avgEnd:num(avg.window_end_ts_exclusive,null),closeAvg:closeAvg?num(closeAvg.value,null):null,closeCount:closeAvg?num(closeAvg.window_size,0):null,raw});
             }
+          }else if(type==="cfbenchmarks_value_indexlist"){
+            state.cfbenchmarks.availableIndices=d.index_ids||[];
+          }else if(type==="error"){
+            state.cfbenchmarks.lastError=d.msg||d.message||"Kalshi WebSocket error";
           }else if(type==="ticker"){
             const t=d.market_ticker;if(!t)return;state.kalshi.lastTickerAt=new Date().toISOString();
             const px=prob(d.price_dollars??d.last_price_dollars??d.yes_bid_dollars??d.price??d.yes_bid);
@@ -107,5 +109,5 @@ export class KalshiFeed{
     this.q.addOrderbook({source:"kalshi",market_ticker:t,event_ts:new Date().toISOString(),bids:bids.slice(0,30),asks:asks.slice(0,30),sequence:b.seq});
     state.kalshi.lastOrderbookAt=new Date().toISOString();state.counters.orderbooks++;
   }
-  stop(){this.stopping=true;this.ws?.close();}
+  stop(){this.stopping=true;if(this.cfWatchdog)clearInterval(this.cfWatchdog);this.ws?.close();}
 }
