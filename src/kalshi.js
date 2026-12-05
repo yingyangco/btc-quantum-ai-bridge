@@ -62,9 +62,9 @@ export class KalshiFeed{
             const indexId=d.index_id||d.indexId;
             if(indexId==="BRTI"){
               let raw={};try{raw=typeof d.data==="string"?JSON.parse(d.data):d.data||{};}catch{}
-              const value=num(raw.value_usd??raw.value??raw.price??raw.index_value);
+              const value=num(d.value??raw.value_usd??raw.value??raw.price??raw.index_value);
               const avg=d.avg_60s_data||{},closeAvg=d.last_60s_windowed_average_15min||null;
-              const sourceMs=num(raw.source_ts_ms??raw.timestamp_ms??raw.ts_ms??d.received_at,Date.now());
+              const sourceMs=num(d.ts_ms??d.source_ts_ms??raw.source_ts_ms??raw.timestamp_ms??raw.ts_ms??d.received_at,Date.now());
               if(value>0){
                 const receivedAt=new Date(num(d.received_at,Date.now())).toISOString();
                 state.cfbenchmarks.connected=true;state.cfbenchmarks.lastMessageAt=receivedAt;state.cfbenchmarks.lastValue=value;state.cfbenchmarks.lastAverage=num(avg.value,null);state.cfbenchmarks.averageCount=num(avg.window_size,0);state.cfbenchmarks.lastError=null;
