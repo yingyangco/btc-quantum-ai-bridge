@@ -5,8 +5,8 @@ export function loadConfig() {
   const privateKey = (process.env.KALSHI_PRIVATE_KEY_PEM || "").replace(/\\n/g, "\n");
   return {
     ingestUrl, ingestSecret,
-    binanceRest: (process.env.BINANCE_REST_BASE || "https://api.binance.com").replace(/\/$/, ""),
-    binanceWs: (process.env.BINANCE_WS_BASE || "wss://stream.binance.com:9443/stream").replace(/\/$/, ""),
+    binanceRest: (process.env.BINANCE_REST_BASE || "https://data-api.binance.vision").replace(/\/$/, ""),
+    binanceWs: (process.env.BINANCE_WS_BASE || "wss://data-stream.binance.vision/stream").replace(/\/$/, ""),
     symbol: (process.env.BINANCE_SYMBOL || "BTCUSDT").toUpperCase(),
     depthLimit: Math.min(1000, Math.max(100, Number(process.env.BINANCE_DEPTH_LIMIT || 1000))),
     kalshiWs: process.env.KALSHI_WS_URL || "wss://external-api-ws.kalshi.com/trade-api/ws/v2",
