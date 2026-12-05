@@ -17,14 +17,37 @@ const server=http.createServer((req,res)=>{
   }
   res.statusCode=404;res.end(JSON.stringify({error:"not_found"}));
 });
-server.listen(c.port,()=>console.log("Bridge health server listening on "+c.port));
+server.listen(c.port,()=>{
+  console.log("Bridge health server listening on "+c.port);
+  console.log(JSON.stringify({event:"bridge_config",ingest_configured:c.ingestConfigured,kalshi_configured:c.kalshiConfigured,heartbeat_ms:c.heartbeatMs,batch_ms:c.batchMs}));
+});
 q.start();
-const heartbeat=setInterval(()=>q.heartbeat().catch(e=>{state.ingest.lastError=e.message;state.ingest.failedBatches++;}),c.heartbeatMs);
+let heartbeatBusy=false;
+async function sendHeartbeat(){
+  if(heartbeatBusy)return;heartbeatBusy=true;
+  try{
+    await q.heartbeat();
+    state.ingest.lastHeartbeatAt=new Date().toISOString();state.ingest.lastError=null;
+    console.log(JSON.stringify({event:"heartbeat_ok",at:state.ingest.lastHeartbeatAt}));
+  }catch(e){
+    state.ingest.lastError=e.message;state.ingest.failedBatches++;
+    console.error(JSON.stringify({event:"heartbeat_failed",message:e.message}));
+  }finally{heartbeatBusy=false;}
+}
+sendHeartbeat();
+const heartbeat=setInterval(sendHeartbeat,c.heartbeatMs);heartbeat.unref?.();
 async function main(){
-  try{await binance.bootstrapCandles();}catch(e){state.binance.error=e.message;}
-  binance.run().catch(e=>{state.binance.error=e.message;});
-  kalshi.run().catch(e=>{state.kalshi.error=e.message;});
+  try{await binance.bootstrapCandles();}catch(e){state.binance.error=e.message;console.error("Binance candle bootstrap failed:",e.message);}
+  binance.run().catch(e=>{state.binance.error=e.message;console.error("Binance feed stopped:",e.message);});
+  kalshi.run().catch(e=>{state.kalshi.error=e.message;console.error("Kalshi feed stopped:",e.message);});
 }
 main();
-async function shutdown(){clearInterval(heartbeat);binance.stop();kalshi.stop();try{await q.flush();}catch{}server.close(()=>process.exit(0));setTimeout(()=>process.exit(1),8000).unref();}
-process.on("SIGTERM",shutdown);process.on("SIGINT",shutdown);
+let shuttingDown=false;
+async function shutdown(signal){
+  if(shuttingDown)return;shuttingDown=true;console.log("Bridge shutting down:",signal);
+  clearInterval(heartbeat);binance.stop();kalshi.stop();
+  try{await q.flush();}catch(e){console.error("Final ingest flush failed:",e.message);}
+  server.close(()=>process.exit(0));setTimeout(()=>process.exit(1),8000).unref();
+}
+process.once("SIGTERM",()=>shutdown("SIGTERM"));
+process.once("SIGINT",()=>shutdown("SIGINT"));
