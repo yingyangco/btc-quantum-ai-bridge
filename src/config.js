@@ -18,6 +18,6 @@ export function loadConfig() {
     port: Number(process.env.PORT || 8080),
     batchMs: Math.max(100, Number(process.env.INGEST_BATCH_MS || 500)),
     heartbeatMs: Math.max(5000, Number(process.env.HEARTBEAT_MS || 15000)),
-    maxTicks: Math.min(1000, Math.max(50, Number(process.env.MAX_TICKS_PER_BATCH || 300)))
+    maxTicks: Math.min(5000, Math.max(50, Number(process.env.MAX_TICKS_PER_BATCH || 1000)))
   };
 }
