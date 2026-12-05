@@ -1,11 +1,22 @@
 import WebSocket from "ws";
-import {createSign,constants} from "node:crypto";
+import {createSign,createPrivateKey,sign,constants} from "node:crypto";
 import {state} from "./state.js";
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const num=(v,d=0)=>Number.isFinite(Number(v))?Number(v):d;
 const iso=v=>{if(v==null)return new Date().toISOString();const n=Number(v);if(Number.isFinite(n)&&n>0)return new Date(n<1e12?n*1000:n).toISOString();const d=new Date(v);return Number.isNaN(d.getTime())?new Date().toISOString():d.toISOString();};
 const prob=v=>{const n=num(v);return n>1?n/100:n;};
-function signRequest(pem,ts){const s=createSign("RSA-SHA256");s.update(ts+"GET/trade-api/ws/v2");s.end();return s.sign({key:pem,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:32},"base64");}
+function signRequest(pem,ts){
+  const key=createPrivateKey(pem);
+  const message=Buffer.from(ts+"GET/trade-api/ws/v2","utf8");
+  if(key.asymmetricKeyType==="ed25519"||key.asymmetricKeyType==="ed448"){
+    return sign(null,message,key).toString("base64");
+  }
+  if(key.asymmetricKeyType==="rsa"||key.asymmetricKeyType==="rsa-pss"){
+    const s=createSign("sha256");s.update(message);s.end();
+    return s.sign({key,padding:constants.RSA_PKCS1_PSS_PADDING,saltLength:constants.RSA_PSS_SALTLEN_DIGEST},"base64");
+  }
+  throw new Error("Unsupported Kalshi private key type: "+String(key.asymmetricKeyType||"unknown"));
+}
 export class KalshiFeed{
   constructor(c,q){this.c=c;this.q=q;this.ws=null;this.books=new Map();this.stopping=false;this.seq=new Map();this.id=1;this.subscribedBooks=new Set();}
   authHeaders(){const ts=Date.now().toString();return {"KALSHI-ACCESS-KEY":this.c.kalshiKeyId,"KALSHI-ACCESS-TIMESTAMP":ts,"KALSHI-ACCESS-SIGNATURE":signRequest(this.c.kalshiPrivateKey,ts)};}
