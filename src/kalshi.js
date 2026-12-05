@@ -49,6 +49,8 @@ export class KalshiFeed{
       this.ws.on("open",()=>{
         opened=true;state.kalshi.connected=true;state.kalshi.error=null;this.subscribedBooks.clear();this.subscribedMarketData=new Set();
         this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["market_lifecycle_v2"]}}));
+        this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["cfbenchmarks_value"],index_ids:["BRTI"]}}));
+        state.cfbenchmarks.configured=true;
         this.subscribeMarketData(markets);
         this.subscribeBooks(markets);
       });
@@ -56,7 +58,20 @@ export class KalshiFeed{
         try{
           const m=JSON.parse(raw.toString()),type=m.type||m.msg?.type||m.channel,d=m.msg||m.data||m;
           state.kalshi.lastMessageAt=new Date().toISOString();state.counters.kalshiEvents++;
-          if(type==="ticker"){
+          if(type==="cfbenchmarks_value"){
+            const indexId=d.index_id||d.indexId;
+            if(indexId==="BRTI"){
+              let raw={};try{raw=typeof d.data==="string"?JSON.parse(d.data):d.data||{};}catch{}
+              const value=num(raw.value_usd??raw.value??raw.price??raw.index_value);
+              const avg=d.avg_60s_data||{},closeAvg=d.last_60s_windowed_average_15min||null;
+              const sourceMs=num(raw.source_ts_ms??raw.timestamp_ms??raw.ts_ms??d.received_at,Date.now());
+              if(value>0){
+                const receivedAt=new Date(num(d.received_at,Date.now())).toISOString();
+                state.cfbenchmarks.connected=true;state.cfbenchmarks.lastMessageAt=receivedAt;state.cfbenchmarks.lastValue=value;state.cfbenchmarks.lastAverage=num(avg.value,null);state.cfbenchmarks.averageCount=num(avg.window_size,0);state.cfbenchmarks.lastError=null;
+                this.q.addTick({source:"kalshi_cf",symbol:"BTC-BRTI",price:value,size:0,side:"index",event_ts:iso(sourceMs),payload:{index_id:"BRTI",avg_60s:num(avg.value,null),avg_60s_count:num(avg.window_size,0),avg_60s_start_ms:num(avg.window_start_ts_ms,null),avg_60s_end_exclusive_ms:num(avg.window_end_ts_exclusive,null),close_avg_60s:closeAvg?num(closeAvg.value,null):null,close_avg_count:closeAvg?num(closeAvg.window_size,0):null,received_at:receivedAt,raw}});
+              }
+            }
+          }else if(type==="ticker"){
             const t=d.market_ticker;if(!t)return;state.kalshi.lastTickerAt=new Date().toISOString();
             const px=prob(d.price_dollars??d.last_price_dollars??d.yes_bid_dollars??d.price??d.yes_bid);
             if(px>0)this.q.addTick({source:"kalshi",symbol:t,price:px,size:num(d.volume_fp??d.volume),side:"ticker",event_ts:iso(d.ts_ms??d.timestamp),payload:d});
