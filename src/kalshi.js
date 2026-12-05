@@ -54,13 +54,13 @@ export class KalshiFeed{
     this.lastCfRestPollAt=now;
     try{
       const path="/trade-api/v2/cfbenchmarks/values";
-      const url=this.c.kalshiBase+"/cfbenchmarks/values?id=BRTI&maxResolution=PER_SECOND";
+      const url=this.c.kalshiBase+"/cfbenchmarks/values?id=BRTI";
       const r=await fetch(url,{headers:{...this.authHeaders(path),accept:"application/json"},signal:AbortSignal.timeout(8000)});
       if(!r.ok)throw new Error("Kalshi CF REST fallback HTTP "+r.status);
       const body=await r.json(),root=body.data||body,payload=root.payload;
       if(root.error)throw new Error("CF REST fallback: "+root.error);
       const points=Array.isArray(payload)?payload:(Array.isArray(payload?.values)?payload.values:[]);
-      const valid=points.map(x=>({time:Number(x.time),value:Number(x.value)})).filter(x=>Number.isFinite(x.time)&&x.value>0).sort((a,b)=>a.time-b.time);
+      const valid=points.map(x=>({time:Number.isFinite(Number(x.time))?Number(x.time):Date.parse(x.time),value:Number(x.value)})).map(x=>({...x,time:x.time<1e12?x.time*1000:x.time})).filter(x=>Number.isFinite(x.time)&&x.value>0).sort((a,b)=>a.time-b.time);
       const latest=valid.at(-1);
       if(!latest)throw new Error("CF REST fallback returned no BRTI values");
       const prior=valid.filter(x=>x.time>=latest.time-60000&&x.time<latest.time);
