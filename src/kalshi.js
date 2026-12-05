@@ -86,7 +86,7 @@ export class KalshiFeed{
         }catch(e){state.kalshi.error="message parse: "+e.message;}
       });
       this.ws.on("error",e=>{state.kalshi.error=e.message;});
-      this.ws.on("close",()=>{state.kalshi.connected=false;this.books.clear();this.subscribedBooks.clear();resolve();});
+      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;this.books.clear();this.subscribedBooks.clear();resolve();});
       this.ws.on("unexpected-response",(_req,res)=>reject(new Error("Kalshi WS HTTP "+res.statusCode)));
     });
   }
