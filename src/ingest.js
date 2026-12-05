@@ -12,7 +12,7 @@ export class IngestQueue {
     return r.json();
   }
   async heartbeat(){
-    await this.post({bridge:{service:"btc-quantum-railway-bridge",at:new Date().toISOString(),binance:state.binance,kalshi:state.kalshi,ingest:state.ingest}});
+    await this.post({bridge:{service:"btc-quantum-railway-bridge",at:new Date().toISOString(),binance:state.binance,kalshi:state.kalshi,cfbenchmarks:state.cfbenchmarks,ingest:state.ingest}});
   }
   async flush(){
     if(this.running||!this.c.ingestConfigured)return;
