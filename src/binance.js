@@ -21,9 +21,20 @@ export class BinanceFeed {
       for(const [p,q] of snap.asks)this.setLevel("a",p,q);
       this.buffer=this.buffer.filter(e=>e.u>this.lastUpdateId);
       const i=this.buffer.findIndex(e=>e.U<=this.lastUpdateId+1&&e.u>=this.lastUpdateId+1);
-      if(i<0){state.binance.depthSynced=false;if(this.buffer.length)this.buffer=[];return;}
-      const pending=this.buffer.splice(i);state.binance.depthSynced=true;
-      for(const ev of pending){if(ev.u<=this.lastUpdateId)continue;if(ev.U>this.lastUpdateId+1){state.binance.depthSynced=false;this.buffer=[];return;}this.applyDepth(ev);}
+      if(i<0){
+        // Keep the snapshot update ID. The first post-snapshot diff may arrive
+        // after the REST response; the message handler will validate continuity.
+        state.binance.depthSynced=false;
+        this.buffer=[];
+        return;
+      }
+      const pending=this.buffer.splice(i);
+      state.binance.depthSynced=true;
+      for(const ev of pending){
+        if(ev.u<=this.lastUpdateId)continue;
+        if(ev.U>this.lastUpdateId+1){state.binance.depthSynced=false;this.buffer=[];return;}
+        this.applyDepth(ev);
+      }
       this.publishDepth();
     }catch(e){state.binance.error=e.message;state.binance.depthSynced=false;}
     finally{this.syncing=false;}
@@ -63,9 +74,21 @@ export class BinanceFeed {
             state.binance.lastTradeAt=new Date().toISOString();state.counters.trades++;this.a.addTrade(price,qty,ts,maker);
           }else if(d.e==="depthUpdate"){
             this.buffer.push(d);if(this.buffer.length>10000)this.buffer=this.buffer.slice(-2000);
-            if(state.binance.depthSynced)this.applyDepth(d);
-            if(state.binance.depthSynced)this.publishDepth();
-            else if(!this.syncing&&this.lastUpdateId===0)this.syncDepth();
+            if(state.binance.depthSynced){
+              this.applyDepth(d);
+              if(state.binance.depthSynced)this.publishDepth();
+            }else if(this.lastUpdateId>0){
+              // After the REST snapshot, wait for the first contiguous diff.
+              if(d.u<=this.lastUpdateId)return;
+              if(d.U<=this.lastUpdateId+1&&d.u>=this.lastUpdateId+1){
+                state.binance.depthSynced=true;
+                this.applyDepth(d);
+                if(state.binance.depthSynced)this.publishDepth();
+              }else if(!this.syncing){
+                this.lastUpdateId=0;
+                this.syncDepth();
+              }
+            }else if(!this.syncing)this.syncDepth();
           }else if(d.e==="kline"&&d.k){
             const k=d.k;this.q.addCandle({source:"binance",symbol:this.c.symbol,timeframe:k.i,open_ts:new Date(k.t).toISOString(),close_ts:new Date(k.T).toISOString(),open:+k.o,high:+k.h,low:+k.l,close:+k.c,volume:+k.v,quote_volume:+k.q,trades:+k.n,is_closed:!!k.x});
           }
