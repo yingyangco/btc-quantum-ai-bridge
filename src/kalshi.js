@@ -94,7 +94,7 @@ export class KalshiFeed{
         opened=true;state.kalshi.connected=true;state.kalshi.error=null;this.subscribedBooks.clear();this.subscribedMarketData=new Set();
         this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["market_lifecycle_v2"]}}));
         this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["cfbenchmarks_value"],index_ids:["BRTI"]}}));
-        state.cfbenchmarks.configured=true;
+        state.cfbenchmarks.configured=true;this.seq.clear();this.books.clear();
         this.subscribeMarketData(markets);
         this.subscribeBooks(markets);
         if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);
@@ -126,7 +126,7 @@ export class KalshiFeed{
           }else if(type==="trade"){
             const t=d.market_ticker;if(!t)return;state.kalshi.lastTradeAt=new Date().toISOString();
             const px=prob(d.yes_price_dollars??d.yes_price);if(px>0)this.q.addTick({source:"kalshi",symbol:t,price:px,size:num(d.count_fp??d.count),side:d.taker_outcome_side||d.taker_side||"unknown",event_ts:iso(d.ts_ms??d.created_time),payload:d});
-          }else if(type==="orderbook_snapshot"||type==="orderbook_delta")this.handleBook(type,d,m.seq??d.seq);
+          }else if(type==="orderbook_snapshot"||type==="orderbook_delta"){if(this.checkOrderbookSequence(m))this.handleBook(type,d,m.seq,m.sid);}
           else if(type==="market_lifecycle_v2"){
             const t=d.market_ticker,evt=d.event_type||d.status;
             if(t&&t.startsWith(this.c.kalshiSeries+"-")&&(evt==="created"||evt==="activated"||evt==="open")){if(!state.kalshi.markets.includes(t))state.kalshi.markets.push(t);this.subscribeMarketData([t]);this.subscribeBooks([t]);}
@@ -134,21 +134,31 @@ export class KalshiFeed{
         }catch(e){state.kalshi.error="message parse: "+e.message;}
       });
       this.ws.on("error",e=>{state.kalshi.error=e.message;});
-      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;this.books.clear();this.subscribedBooks.clear();resolve();});
+      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;this.books.clear();this.seq.clear();this.subscribedBooks.clear();resolve();});
       this.ws.on("unexpected-response",(_req,res)=>reject(new Error("Kalshi WS HTTP "+res.statusCode)));
     });
   }
-  handleBook(type,d,seq){
+  checkOrderbookSequence(message){
+    const sid=Number(message.sid),seq=Number(message.seq);
+    if(!Number.isInteger(sid)||!Number.isInteger(seq)){state.kalshi.error="Orderbook message missing subscription sid/sequence; reconnecting for a clean snapshot.";this.ws?.close();return false;}
+    const previous=this.seq.get(sid);
+    if(previous!==undefined&&seq!==previous+1){
+      state.kalshi.sequenceGaps++;state.kalshi.error="Kalshi orderbook sequence gap on subscription "+sid+" (expected "+(previous+1)+", received "+seq+"); rebuilding from fresh snapshots.";
+      state.kalshi.activeMarketBookAt=null;this.books.clear();this.ws?.close();return false;
+    }
+    this.seq.set(sid,seq);return true;
+  }
+  handleBook(type,d,seq,sid){
     const t=d.market_ticker;if(!t)return;let b=this.books.get(t);
-    if(type==="orderbook_snapshot"||!b){
-      b={yes:new Map(),no:new Map(),seq:seq??null};this.books.set(t,b);
+    if(type==="orderbook_snapshot"){
+      b={yes:new Map(),no:new Map(),seq,clock:num(d.clock)};this.books.set(t,b);
       for(const [p,q] of d.yes_dollars_fp||d.yes||[])b.yes.set(prob(p),num(q));
       for(const [p,q] of d.no_dollars_fp||d.no||[])b.no.set(prob(p),num(q));
     }else{
-      if(seq!=null&&b.seq!=null&&seq!==b.seq+1){state.kalshi.sequenceGaps++;this.books.delete(t);return;}
+      if(!b){state.kalshi.error="Received a Kalshi orderbook delta before its snapshot; reconnecting.";this.ws?.close();return;}
       const side=String(d.side||"").toLowerCase(),map=side==="yes"?b.yes:b.no;
       const price=prob(d.price_dollars??d.price),delta=num(d.delta_fp??d.delta??d.quantity),next=(map.get(price)||0)+delta;
-      if(next<=0)map.delete(price);else map.set(price,next);if(seq!=null)b.seq=seq;
+      if(next<=0)map.delete(price);else map.set(price,next);b.seq=seq??b.seq;b.clock=num(d.clock,b.clock||0);
     }
     const bids=[...b.yes].map(([price,size])=>({price,size})).sort((a,c)=>c.price-a.price);
     const asks=[...b.no].map(([price,size])=>({price:1-price,size})).sort((a,c)=>a.price-c.price);
