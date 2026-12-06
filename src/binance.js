@@ -31,12 +31,33 @@ export class BinanceFeed {
     finally{this.syncing=false;}
   }
   setLevel(side,p,q){const k=side+":"+p;if(+q===0)this.depth.delete(k);else this.depth.set(k,+q);}
+  best(side){
+    const levels=[];
+    for(const [key,size] of this.depth){const [s,p]=key.split(":");if(s===side&&size>0)levels.push({price:Number(p),size});}
+    levels.sort((a,b)=>side==="b"?b.price-a.price:a.price-b.price);
+    return levels[0]||null;
+  }
   applyDepth(ev){
     if(ev.u<=this.lastUpdateId)return;
     if(ev.U>this.lastUpdateId+1){state.binance.depthSynced=false;this.buffer=[];this.syncDepth();return;}
+    const oldBid=this.best("b"),oldAsk=this.best("a");
     for(const [p,q] of ev.b||[])this.setLevel("b",p,q);
     for(const [p,q] of ev.a||[])this.setLevel("a",p,q);
     this.lastUpdateId=ev.u;state.binance.lastDepthAt=new Date().toISOString();
+    const bid=this.best("b"),ask=this.best("a");
+    if(bid&&ask&&bid.price>0&&ask.price>=bid.price){
+      let bidFlow=0,askFlow=0;
+      if(!oldBid)bidFlow=bid.size;
+      else if(bid.price>oldBid.price)bidFlow=bid.size;
+      else if(bid.price===oldBid.price)bidFlow=bid.size-oldBid.size;
+      else bidFlow=-oldBid.size;
+      if(!oldAsk)askFlow=-ask.size;
+      else if(ask.price<oldAsk.price)askFlow=-ask.size;
+      else if(ask.price===oldAsk.price)askFlow=oldAsk.size-ask.size;
+      else askFlow=oldAsk.size;
+      const mid=(bid.price+ask.price)/2,spread=ask.price-bid.price;
+      this.q.addDepthEvent({source:"binance",symbol:this.c.symbol,event_ts:new Date(Number(ev.E||ev.T||Date.now())).toISOString(),sequence:Number(ev.u),best_bid:bid.price,best_ask:ask.price,bid_size:bid.size,ask_size:ask.size,mid_price:mid,spread,ofi:bidFlow+askFlow,payload:{first_update_id:ev.U,last_update_id:ev.u,bid_ofi:bidFlow,ask_ofi:askFlow}});
+    }
   }
   publishDepth(){
     const bids=[],asks=[];for(const [k,size] of this.depth){const [side,p]=k.split(":");(side==="b"?bids:asks).push({price:+p,size});}
