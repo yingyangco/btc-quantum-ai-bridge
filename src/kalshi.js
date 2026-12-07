@@ -173,13 +173,15 @@ export class KalshiFeed{
     const t=d.market_ticker;if(!t)return;let b=this.books.get(t);
     if(type==="orderbook_snapshot"){
       b={yes:new Map(),no:new Map(),seq,clock:num(d.clock)};this.books.set(t,b);
-      for(const [p,q] of d.yes_dollars_fp||d.yes||[])b.yes.set(prob(p),num(q));
-      for(const [p,q] of d.no_dollars_fp||d.no||[])b.no.set(prob(p),num(q));
+      for(const [p,q] of d.yes_dollars_fp||d.yes||[]){const size=num(q);if(size>1e-6)b.yes.set(prob(p),size);}
+      for(const [p,q] of d.no_dollars_fp||d.no||[]){const size=num(q);if(size>1e-6)b.no.set(prob(p),size);}
     }else{
       if(!b){this.resyncing=true;state.kalshi.error="Received a Kalshi orderbook delta before its snapshot; reconnecting.";state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.ws?.close();return;}
       const side=String(d.side||"").toLowerCase(),map=side==="yes"?b.yes:b.no;
       const price=prob(d.price_dollars??d.price),delta=num(d.delta_fp??d.delta??d.quantity),next=(map.get(price)||0)+delta;
-      if(next<=0)map.delete(price);else map.set(price,next);b.seq=seq??b.seq;b.clock=num(d.clock,b.clock||0);
+      // Kalshi fixed-point updates can leave floating-point dust after a level is depleted.
+      // Ignore sub-micro-contract remnants so they cannot become a fake best bid/ask.
+      if(next<=1e-6)map.delete(price);else map.set(price,next);b.seq=seq??b.seq;b.clock=num(d.clock,b.clock||0);
     }
     const bids=[...b.yes].map(([price,size])=>({price,size})).sort((a,c)=>c.price-a.price);
     const asks=[...b.no].map(([price,size])=>({price:1-price,size})).sort((a,c)=>a.price-c.price);
