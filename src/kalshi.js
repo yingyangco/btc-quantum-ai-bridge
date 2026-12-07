@@ -128,8 +128,26 @@ export class KalshiFeed{
             const px=prob(d.yes_price_dollars??d.yes_price);if(px>0)this.q.addTick({source:"kalshi",symbol:t,price:px,size:num(d.count_fp??d.count),side:d.taker_outcome_side||d.taker_side||"unknown",event_ts:iso(d.ts_ms??d.created_time),payload:d});
           }else if(type==="orderbook_snapshot"||type==="orderbook_delta"){if(this.checkOrderbookSequence(m))this.handleBook(type,d,m.seq,m.sid);}
           else if(type==="market_lifecycle_v2"){
-            const t=d.market_ticker,evt=d.event_type||d.status;
-            if(t&&t.startsWith(this.c.kalshiSeries+"-")&&(evt==="created"||evt==="activated"||evt==="open")){if(!state.kalshi.markets.includes(t))state.kalshi.markets.push(t);this.subscribeMarketData([t]);this.subscribeBooks([t]);}
+            const t=d.market_ticker,evt=String(d.event_type||d.status||"").toLowerCase();
+            if(t&&t.startsWith(this.c.kalshiSeries+"-")){
+              if(evt==="created"||evt==="activated"||evt==="open"){
+                if(!state.kalshi.markets.includes(t))state.kalshi.markets.push(t);
+                this.subscribeMarketData([t]);this.subscribeBooks([t]);
+                // Lifecycle activation can arrive before the next REST reconciliation.
+                // Promote immediately only when no contract is currently active.
+                if((evt==="activated"||evt==="open")&&!state.kalshi.activeMarketTicker){
+                  state.kalshi.activeMarketTicker=t;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
+                }
+              }else if(evt==="deactivated"||evt==="settled"||evt==="closed"){
+                if(state.kalshi.activeMarketTicker===t){
+                  state.kalshi.activeMarketTicker=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
+                  // Resolve the next active contract immediately instead of waiting
+                  // for the regular 15-second discovery interval.
+                  const timer=setTimeout(()=>this.reconcileMarkets().catch(e=>{state.kalshi.error="post-rollover discovery: "+e.message;}),500);
+                  timer.unref?.();
+                }
+              }
+            }
           }
         }catch(e){state.kalshi.error="message parse: "+e.message;}
       });
