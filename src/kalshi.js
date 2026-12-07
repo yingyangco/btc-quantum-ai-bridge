@@ -152,7 +152,7 @@ export class KalshiFeed{
         }catch(e){state.kalshi.error="message parse: "+e.message;}
       });
       this.ws.on("error",e=>{state.kalshi.error=e.message;});
-      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.books.clear();this.seq.clear();this.subscribedBooks.clear();resolve();});
+      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.books.clear();this.seq.clear();this.subscribedBooks.clear();for(const timer of this.resyncTimers.values())clearTimeout(timer);this.resyncTimers.clear();this.resyncing.clear();this.resyncMarkets.clear();resolve();});
       this.ws.on("unexpected-response",(_req,res)=>reject(new Error("Kalshi WS HTTP "+res.statusCode)));
     });
   }
@@ -201,7 +201,7 @@ export class KalshiFeed{
       for(const [p,q] of d.yes_dollars_fp||d.yes||[]){const size=num(q);if(size>1e-6)b.yes.set(prob(p),size);}
       for(const [p,q] of d.no_dollars_fp||d.no||[]){const size=num(q);if(size>1e-6)b.no.set(prob(p),size);}
     }else{
-      if(!b){this.resyncing=true;state.kalshi.error="Received a Kalshi orderbook delta before its snapshot; reconnecting.";state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.ws?.close();return;}
+      if(!b){this.resyncing.add(Number(sid));state.kalshi.error="Received a Kalshi orderbook delta before its snapshot; reconnecting.";state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.ws?.close();return;}
       const side=String(d.side||"").toLowerCase(),map=side==="yes"?b.yes:b.no;
       const price=prob(d.price_dollars??d.price),delta=num(d.delta_fp??d.delta??d.quantity),next=(map.get(price)||0)+delta;
       // Kalshi fixed-point updates can leave floating-point dust after a level is depleted.
