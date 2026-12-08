@@ -18,7 +18,7 @@ function signRequest(pem,ts,path="/trade-api/ws/v2"){
   throw new Error("Unsupported Kalshi private key type: "+String(key.asymmetricKeyType||"unknown"));
 }
 export class KalshiFeed{
-  constructor(c,q){this.c=c;this.q=q;this.ws=null;this.books=new Map();this.stopping=false;this.resyncing=new Set();this.resyncMarkets=new Map();this.resyncTimers=new Map();this.recoveryMaxSeq=new Map();this.recoveryStates=new Map();this.seq=new Map();this.id=1;this.subscribedBooks=new Set();this.lastCfRestPollAt=0;this.cfRestBusy=false;this.cfWatchdog=null;}
+  constructor(c,q){this.c=c;this.q=q;this.ws=null;this.books=new Map();this.stopping=false;this.resyncing=new Set();this.resyncMarkets=new Map();this.resyncTimers=new Map();this.recoveryMaxSeq=new Map();this.recoveryStates=new Map();this.seq=new Map();this.id=1;this.subscribedBooks=new Set();this.subscriptionMarkets=new Map();this.pendingBookSubscriptions=new Map();this.lastCfRestPollAt=0;this.cfRestBusy=false;this.cfWatchdog=null;}
   authHeaders(path="/trade-api/ws/v2"){const ts=Date.now().toString();return {"KALSHI-ACCESS-KEY":this.c.kalshiKeyId,"KALSHI-ACCESS-TIMESTAMP":ts,"KALSHI-ACCESS-SIGNATURE":signRequest(this.c.kalshiPrivateKey,ts,path)};}
   async discoverMarkets(){const u=this.c.kalshiBase+"/markets?series_ticker="+encodeURIComponent(this.c.kalshiSeries)+"&status=open&limit=100";const r=await fetch(u);if(!r.ok)throw new Error("Kalshi discovery HTTP "+r.status);const d=await r.json(),all=d.markets||[],now=Date.now();const active=all.filter(x=>x.status==="active"&&new Date(x.close_time).getTime()>now).sort((a,b)=>new Date(a.close_time)-new Date(b.close_time))[0];const nextActive=active?.ticker||null;if(state.kalshi.activeMarketTicker!==nextActive){state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;}state.kalshi.activeMarketTicker=nextActive;return all.map(x=>x.ticker).filter(Boolean);}
   async reconcileMarkets(){const markets=await this.discoverMarkets();state.kalshi.markets=markets;if(!this.ws||this.ws.readyState!==WebSocket.OPEN)return;const current=new Set(markets),stale=[...this.subscribedBooks].filter(t=>!current.has(t));if(stale.length){this.ws.send(JSON.stringify({id:this.id++,cmd:"unsubscribe",params:{channels:["ticker","trade"],market_tickers:stale}}));this.ws.send(JSON.stringify({id:this.id++,cmd:"unsubscribe",params:{channels:["orderbook_delta"],market_tickers:stale}}));for(const t of stale){this.subscribedBooks.delete(t);this.subscribedMarketData?.delete(t);this.books.delete(t);}}this.subscribeMarketData(markets);this.subscribeBooks(markets);}
@@ -32,7 +32,8 @@ export class KalshiFeed{
   subscribeBooks(markets){
     const fresh=markets.filter(x=>x.startsWith(this.c.kalshiSeries+"-")&&!this.subscribedBooks.has(x));if(!fresh.length||!this.ws||this.ws.readyState!==WebSocket.OPEN)return;
     fresh.forEach(x=>this.subscribedBooks.add(x));
-    this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["orderbook_delta"],market_tickers:fresh}}));
+    const requestId=this.id++;this.pendingBookSubscriptions.set(requestId,new Set(fresh));
+    this.ws.send(JSON.stringify({id:requestId,cmd:"subscribe",params:{channels:["orderbook_delta"],market_tickers:fresh}}));
   }
   recordCfBenchmark({value,sourceMs,receivedAt,avg60,count,avgStart,avgEnd,closeAvg,closeCount,raw,source="kalshi_cf"}){
     if(!(value>0)||!Number.isFinite(sourceMs))return;
@@ -105,7 +106,10 @@ export class KalshiFeed{
         try{
           const m=JSON.parse(raw.toString()),type=m.type||m.msg?.type||m.channel,d=m.msg||m.data||m;
           state.kalshi.lastMessageAt=new Date().toISOString();state.counters.kalshiEvents++;
-          if(type==="cfbenchmarks_value"){
+          if(type==="subscribed"&&d.channel==="orderbook_delta"){
+            const requestId=Number(m.id),sid=Number(d.sid),markets=this.pendingBookSubscriptions.get(requestId);
+            if(Number.isInteger(sid)&&markets){this.subscriptionMarkets.set(sid,new Set(markets));this.pendingBookSubscriptions.delete(requestId);}
+          }else if(type==="cfbenchmarks_value"){
             const indexId=d.index_id||d.indexId;
             if(indexId==="BRTI"){
               let raw={};try{raw=typeof d.data==="string"?JSON.parse(d.data):d.data||{};}catch{}
@@ -165,7 +169,7 @@ export class KalshiFeed{
     for(const timer of this.resyncTimers.values())clearTimeout(timer);
     this.resyncTimers.clear();this.resyncing.clear();this.resyncMarkets.clear();
     this.recoveryMaxSeq.clear();this.recoveryStates.clear();this.seq.clear();this.books.clear();
-    this.subscribedBooks.clear();this.subscribedMarketData=new Set();
+    this.subscribedBooks.clear();this.subscribedMarketData=new Set();this.subscriptionMarkets.clear();this.pendingBookSubscriptions.clear();
     state.kalshi.bookRecoveryStatus="IDLE";state.kalshi.bookRecoveryPendingTickers=[];
     state.kalshi.bookRecoveryStartedAt=null;state.kalshi.bookRecoveryCompletedAt=null;
     state.kalshi.lastRecoveryError=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
@@ -242,7 +246,7 @@ export class KalshiFeed{
       state.kalshi.lastSequenceGapAt=new Date().toISOString();
       state.kalshi.error="Kalshi orderbook sequence gap on subscription "+sid+" (expected "+(previous+1)+", received "+seq+"); requesting complete snapshots and buffering deltas.";
       state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
-      const tickers=[...this.subscribedBooks].filter(t=>state.kalshi.markets.includes(t));
+      const tickers=[...(this.subscriptionMarkets.get(sid)||this.subscribedBooks)].filter(t=>state.kalshi.markets.includes(t));
       if(!tickers.length){state.kalshi.bookRecoveryStatus="FAILED";state.kalshi.lastRecoveryError="No subscribed Kalshi books available for snapshot recovery.";this.ws?.close();return false;}
       this.recoveryStates.set(sid,{pending:new Set(tickers),snapshotSeq:new Map(),buffered:[],lastSeq:seq});
       this.resyncMarkets.set(sid,new Set(tickers));this.syncRecoveryStatus();
