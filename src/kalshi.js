@@ -44,7 +44,7 @@ export class KalshiFeed{
     state.cfbenchmarks.averageCount=count||0;
     state.cfbenchmarks.lastError=null;
     state.cfbenchmarks.source=source;
-    this.q.addTick({source:"kalshi_cf",symbol:"BTC-BRTI",price:value,size:0,side:"index",event_ts:new Date(sourceMs).toISOString(),payload:{transport_source:source,index_id:"BRTI",avg_60s:avg60,avg_60s_count:count||0,avg_60s_start_ms:avgStart??null,avg_60s_end_exclusive_ms:avgEnd??null,close_avg_60s:closeAvg??null,close_avg_count:closeCount??null,received_at:receivedIso,raw}});
+    this.q.addTick({source:"kalshi_cf",symbol:"BTC-BRTI",price:value,size:0,side:"index",event_ts:new Date(sourceMs).toISOString(),payload:{transport_source:source,index_id:"BRTI",avg_60s:avg60,avg_60s_count:count||0,avg_60s_start_ms:avgStart??null,avg_60s_end_exclusive_ms:avgEnd??null,close_avg_60s:closeAvg??null,close_avg_count:closeCount??null,received_at:receivedIso,transport_latency_ms:receivedAt-sourceMs,raw}});
   }
   async pollCfRest(){
     if(this.cfRestBusy||!this.c.kalshiConfigured)return;
@@ -91,7 +91,7 @@ export class KalshiFeed{
     return new Promise((resolve,reject)=>{
       this.ws=new WebSocket(this.c.kalshiWs,{headers:this.authHeaders()});let opened=false;
       this.ws.on("open",()=>{
-        opened=true;this.resyncing.clear();for(const timer of this.resyncTimers.values())clearTimeout(timer);this.resyncTimers.clear();this.resyncMarkets.clear();this.recoveryMaxSeq.clear();this.recoveryStates.clear();state.kalshi.bookRecoveryStatus="IDLE";state.kalshi.bookRecoveryPendingTickers=[];state.kalshi.bookRecoveryStartedAt=null;state.kalshi.lastRecoveryError=null;state.kalshi.connected=true;state.kalshi.error=null;this.subscribedBooks.clear();this.subscribedMarketData=new Set();
+        opened=true;this.resetConnectionState();state.kalshi.connected=true;state.kalshi.error=null;
         this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["market_lifecycle_v2"]}}));
         this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["cfbenchmarks_value"],index_ids:["BRTI"]}}));
         state.cfbenchmarks.configured=true;this.seq.clear();this.books.clear();
@@ -157,9 +157,34 @@ export class KalshiFeed{
         }catch(e){state.kalshi.error="message parse: "+e.message;}
       });
       this.ws.on("error",e=>{state.kalshi.error=e.message;});
-      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.seq.clear();this.subscribedBooks.clear();for(const timer of this.resyncTimers.values())clearTimeout(timer);this.resyncTimers.clear();this.resyncing.clear();this.resyncMarkets.clear();this.recoveryStates.clear();resolve();});
+      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.resetConnectionState();resolve();});
       this.ws.on("unexpected-response",(_req,res)=>reject(new Error("Kalshi WS HTTP "+res.statusCode)));
     });
+  }
+  resetConnectionState(){
+    for(const timer of this.resyncTimers.values())clearTimeout(timer);
+    this.resyncTimers.clear();this.resyncing.clear();this.resyncMarkets.clear();
+    this.recoveryMaxSeq.clear();this.recoveryStates.clear();this.seq.clear();this.books.clear();
+    this.subscribedBooks.clear();this.subscribedMarketData=new Set();
+    state.kalshi.bookRecoveryStatus="IDLE";state.kalshi.bookRecoveryPendingTickers=[];
+    state.kalshi.bookRecoveryStartedAt=null;state.kalshi.bookRecoveryCompletedAt=null;
+    state.kalshi.lastRecoveryError=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
+  }
+  syncRecoveryStatus(completed=false){
+    const pending=new Set();
+    for(const recovery of this.recoveryStates.values())for(const ticker of recovery.pending)pending.add(ticker);
+    state.kalshi.bookRecoveryPendingTickers=[...pending];
+    if(this.recoveryStates.size){state.kalshi.bookRecoveryStatus="RECOVERING";return;}
+    if(completed){
+      state.kalshi.bookRecoveryStatus="RECOVERED";
+      state.kalshi.bookRecoveryCompletedAt=new Date().toISOString();
+      const started=Date.parse(state.kalshi.bookRecoveryStartedAt||"");
+      if(Number.isFinite(started)){
+        const duration=Math.max(0,Date.now()-started);
+        state.kalshi.lastRecoveryDurationMs=duration;
+        state.kalshi.maxRecoveryDurationMs=Math.max(state.kalshi.maxRecoveryDurationMs||0,duration);
+      }
+    }
   }
   checkOrderbookSequence(message){
     const sid=Number(message.sid),seq=Number(message.seq),type=message.type,ticker=message.msg?.market_ticker,d=message.msg||{};
@@ -196,10 +221,9 @@ export class KalshiFeed{
           }
           this.seq.set(sid,recovery.lastSeq);this.recoveryStates.delete(sid);this.resyncing.delete(sid);this.resyncMarkets.delete(sid);
           const timer=this.resyncTimers.get(sid);if(timer)clearTimeout(timer);this.resyncTimers.delete(sid);
-          state.kalshi.bookRecoveryStatus="RECOVERED";state.kalshi.bookRecoveryPendingTickers=[];
-          state.kalshi.bookRecoveryCompletedAt=new Date().toISOString();
           state.kalshi.recoveredSnapshots=(state.kalshi.recoveredSnapshots||0)+recovery.snapshotSeq.size;
-          state.kalshi.lastRecoveryError=null;state.kalshi.error=null;
+          this.syncRecoveryStatus(true);
+          if(this.recoveryStates.size===0){state.kalshi.lastRecoveryError=null;state.kalshi.error=null;}
         }
         return false;
       }
@@ -211,16 +235,17 @@ export class KalshiFeed{
     }
     const previous=this.seq.get(sid);
     if(previous!==undefined&&seq!==previous+1){
+      const alreadyRecovering=this.recoveryStates.size>0;
       this.resyncing.add(sid);this.seq.set(sid,seq);
-      state.kalshi.sequenceGaps++;state.kalshi.bookRecoveryStatus="RECOVERING";
-      state.kalshi.bookRecoveryStartedAt=new Date().toISOString();state.kalshi.bookRecoveryCompletedAt=null;
-      state.kalshi.lastSequenceGapAt=state.kalshi.bookRecoveryStartedAt;
+      state.kalshi.sequenceGaps++;state.kalshi.recoveryAttempts=(state.kalshi.recoveryAttempts||0)+1;
+      if(!alreadyRecovering){state.kalshi.bookRecoveryStartedAt=new Date().toISOString();state.kalshi.bookRecoveryCompletedAt=null;}
+      state.kalshi.lastSequenceGapAt=new Date().toISOString();
       state.kalshi.error="Kalshi orderbook sequence gap on subscription "+sid+" (expected "+(previous+1)+", received "+seq+"); requesting complete snapshots and buffering deltas.";
       state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
       const tickers=[...this.subscribedBooks].filter(t=>state.kalshi.markets.includes(t));
       if(!tickers.length){state.kalshi.bookRecoveryStatus="FAILED";state.kalshi.lastRecoveryError="No subscribed Kalshi books available for snapshot recovery.";this.ws?.close();return false;}
       this.recoveryStates.set(sid,{pending:new Set(tickers),snapshotSeq:new Map(),buffered:[],lastSeq:seq});
-      this.resyncMarkets.set(sid,new Set(tickers));state.kalshi.bookRecoveryPendingTickers=[...tickers];
+      this.resyncMarkets.set(sid,new Set(tickers));this.syncRecoveryStatus();
       try{
         this.ws?.send(JSON.stringify({id:this.id++,cmd:"update_subscription",params:{sids:[sid],market_tickers:tickers,action:"get_snapshot"}}));
       }catch(e){state.kalshi.bookRecoveryStatus="FAILED";state.kalshi.lastRecoveryError="Snapshot recovery request failed: "+e.message;state.kalshi.error=state.kalshi.lastRecoveryError;this.ws?.close();return false;}
