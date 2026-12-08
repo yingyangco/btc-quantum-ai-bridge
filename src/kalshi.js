@@ -174,21 +174,22 @@ export class KalshiFeed{
         if(!remaining||remaining.size===0){
           this.resyncing.delete(sid);this.resyncMarkets.delete(sid);
           const timer=this.resyncTimers.get(sid);if(timer)clearTimeout(timer);this.resyncTimers.delete(sid);
-          state.kalshi.error=null;
+          const maxSeq=Math.max(seq,this.recoveryMaxSeq.get(sid)||seq);this.seq.set(sid,maxSeq);this.recoveryMaxSeq.delete(sid);
+          state.kalshi.bookRecoveryStatus="RECOVERED";state.kalshi.bookRecoveryPendingTickers=[];state.kalshi.bookRecoveryCompletedAt=new Date().toISOString();state.kalshi.recoveredSnapshots=(state.kalshi.recoveredSnapshots||0)+1;state.kalshi.lastRecoveryError=null;state.kalshi.error=null;
         }
         return true;
       }
-      this.seq.set(sid,seq);
-      return !remaining?.has(ticker);
+      this.recoveryMaxSeq.set(sid,Math.max(seq,this.recoveryMaxSeq.get(sid)||seq));
+      return false;
     }
     if(previous!==undefined&&seq!==previous+1){
       this.resyncing.add(sid);this.seq.set(sid,seq);
-      state.kalshi.sequenceGaps++;state.kalshi.error="Kalshi orderbook sequence gap on subscription "+sid+" (expected "+(previous+1)+", received "+seq+"); requesting fresh snapshots without restarting the feed.";
+      state.kalshi.sequenceGaps++;state.kalshi.bookRecoveryStatus="RECOVERING";state.kalshi.bookRecoveryStartedAt=new Date().toISOString();state.kalshi.bookRecoveryCompletedAt=null;state.kalshi.lastSequenceGapAt=state.kalshi.bookRecoveryStartedAt;state.kalshi.error="Kalshi orderbook sequence gap on subscription "+sid+" (expected "+(previous+1)+", received "+seq+"); requesting fresh snapshots without restarting the feed.";
       state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
       // Retain last-known books for diagnostics/display continuity. They are not
       // considered live: the active-book timestamp is invalidated until snapshots arrive.
       const tickers=[...this.subscribedBooks].filter(t=>state.kalshi.markets.includes(t));
-      this.resyncMarkets.set(sid,new Set(tickers));
+      this.resyncMarkets.set(sid,new Set(tickers));state.kalshi.bookRecoveryPendingTickers=[...tickers];
       if(!tickers.length){this.ws?.close();return false;}
       try{
         this.ws?.send(JSON.stringify({id:this.id++,cmd:"update_subscription",params:{sids:[sid],market_tickers:tickers,action:"get_snapshot"}}));
@@ -208,7 +209,7 @@ export class KalshiFeed{
       for(const [p,q] of d.yes_dollars_fp||d.yes||[]){const size=num(q);if(size>1e-6)b.yes.set(prob(p),size);}
       for(const [p,q] of d.no_dollars_fp||d.no||[]){const size=num(q);if(size>1e-6)b.no.set(prob(p),size);}
     }else{
-      if(!b){this.resyncing.add(Number(sid));state.kalshi.error="Received a Kalshi orderbook delta before its snapshot; reconnecting.";state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.ws?.close();return;}
+      if(!b){this.resyncing.add(Number(sid));state.kalshi.bookRecoveryStatus="FAILED";state.kalshi.lastRecoveryError="Received a Kalshi orderbook delta before its snapshot; reconnecting.";state.kalshi.error=state.kalshi.lastRecoveryError;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.ws?.close();return;}
       const side=String(d.side||"").toLowerCase(),map=side==="yes"?b.yes:b.no;
       const price=prob(d.price_dollars??d.price),delta=num(d.delta_fp??d.delta??d.quantity),next=(map.get(price)||0)+delta;
       // Kalshi fixed-point updates can leave floating-point dust after a level is depleted.
