@@ -8,7 +8,8 @@
   },
   "scripts": {
     "start": "node src/index.js",
-    "check": "node --check src/index.js && node --check src/binance.js && node --check src/kalshi.js && node --check src/aggregator.js"
+    "check": "node --check src/index.js && node --check src/binance.js && node --check src/kalshi.js && node --check src/aggregator.js",
+    "test": "node --test"
   },
   "dependencies": {
     "ws": "^8.18.3"
