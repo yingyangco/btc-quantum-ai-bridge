@@ -118,7 +118,12 @@ export class KalshiFeed{
           }else if(type==="cfbenchmarks_value_indexlist"){
             state.cfbenchmarks.availableIndices=d.index_ids||[];
           }else if(type==="error"){
-            state.cfbenchmarks.lastError=d.msg||d.message||"Kalshi WebSocket error";
+            const detail=typeof d.msg==="string"?d.msg:(d.msg?.message||d.message||JSON.stringify(d.msg||d));
+            const code=d.code??d.msg?.code;
+            state.kalshi.error="Kalshi WebSocket error"+(code?" ("+code+")":"")+": "+detail;
+            // A rejected snapshot request cannot repair the current subscription.
+            // Reconnect immediately rather than waiting for the recovery timer.
+            if(this.resyncing.size)this.ws?.close();
           }else if(type==="ticker"){
             const t=d.market_ticker;if(!t)return;state.kalshi.lastTickerAt=new Date().toISOString();
             const px=prob(d.price_dollars??d.last_price_dollars??d.yes_bid_dollars??d.price??d.yes_bid);
@@ -152,7 +157,7 @@ export class KalshiFeed{
         }catch(e){state.kalshi.error="message parse: "+e.message;}
       });
       this.ws.on("error",e=>{state.kalshi.error=e.message;});
-      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.books.clear();this.seq.clear();this.subscribedBooks.clear();for(const timer of this.resyncTimers.values())clearTimeout(timer);this.resyncTimers.clear();this.resyncing.clear();this.resyncMarkets.clear();resolve();});
+      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.seq.clear();this.subscribedBooks.clear();for(const timer of this.resyncTimers.values())clearTimeout(timer);this.resyncTimers.clear();this.resyncing.clear();this.resyncMarkets.clear();resolve();});
       this.ws.on("unexpected-response",(_req,res)=>reject(new Error("Kalshi WS HTTP "+res.statusCode)));
     });
   }
@@ -179,8 +184,10 @@ export class KalshiFeed{
     if(previous!==undefined&&seq!==previous+1){
       this.resyncing.add(sid);this.seq.set(sid,seq);
       state.kalshi.sequenceGaps++;state.kalshi.error="Kalshi orderbook sequence gap on subscription "+sid+" (expected "+(previous+1)+", received "+seq+"); requesting fresh snapshots without restarting the feed.";
-      state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.books.clear();
-      const tickers=[...this.subscribedBooks];
+      state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
+      // Retain last-known books for diagnostics/display continuity. They are not
+      // considered live: the active-book timestamp is invalidated until snapshots arrive.
+      const tickers=[...this.subscribedBooks].filter(t=>state.kalshi.markets.includes(t));
       this.resyncMarkets.set(sid,new Set(tickers));
       if(!tickers.length){this.ws?.close();return false;}
       try{
