@@ -11,7 +11,7 @@ state.ingest.configured=c.ingestConfigured;state.kalshi.configured=c.kalshiConfi
 const server=http.createServer((req,res)=>{
   res.setHeader("content-type","application/json");
   if(req.url==="/health"||req.url==="/ready"){
-    const s=snapshot(),activeBookAge=s.kalshi.activeMarketBookAt?Date.now()-new Date(s.kalshi.activeMarketBookAt).getTime():Infinity,activeBookReady=!!s.kalshi.activeMarketTicker&&s.kalshi.activeMarketBookTicker===s.kalshi.activeMarketTicker&&activeBookAge>=0&&activeBookAge<15000,ready=s.binance.connected&&s.binance.depthSynced&&s.ingest.configured&&!!s.ingest.lastSuccessAt&&s.kalshi.connected&&activeBookReady;
+    const s=snapshot(),activeBookAge=s.kalshi.activeMarketBookAt?Date.now()-new Date(s.kalshi.activeMarketBookAt).getTime():Infinity,activeBookReady=!!s.kalshi.activeMarketTicker&&s.kalshi.activeMarketBookTicker===s.kalshi.activeMarketTicker&&activeBookAge>=0&&activeBookAge<15000,ready=s.binance.connected&&s.binance.depthSynced&&s.ingest.configured&&!!s.ingest.lastSuccessAt&&s.kalshi.connected&&activeBookReady&&s.kalshi.bookRecoveryStatus!=="RECOVERING"&&s.kalshi.bookRecoveryStatus!=="FAILED";
     res.statusCode=req.url==="/ready"&&!ready?503:200;
     res.end(JSON.stringify({ok:req.url==="/health"||ready,ready,service:"btc-quantum-ai-bridge",uptime_seconds:Math.floor(process.uptime()),...s}));return;
   }
