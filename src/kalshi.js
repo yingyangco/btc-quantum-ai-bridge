@@ -18,7 +18,7 @@ function signRequest(pem,ts,path="/trade-api/ws/v2"){
   throw new Error("Unsupported Kalshi private key type: "+String(key.asymmetricKeyType||"unknown"));
 }
 export class KalshiFeed{
-  constructor(c,q){this.c=c;this.q=q;this.ws=null;this.books=new Map();this.stopping=false;this.resyncing=new Set();this.resyncMarkets=new Map();this.resyncTimers=new Map();this.recoveryMaxSeq=new Map();this.seq=new Map();this.id=1;this.subscribedBooks=new Set();this.lastCfRestPollAt=0;this.cfRestBusy=false;this.cfWatchdog=null;}
+  constructor(c,q){this.c=c;this.q=q;this.ws=null;this.books=new Map();this.stopping=false;this.resyncing=new Set();this.resyncMarkets=new Map();this.resyncTimers=new Map();this.recoveryMaxSeq=new Map();this.recoveryStates=new Map();this.seq=new Map();this.id=1;this.subscribedBooks=new Set();this.lastCfRestPollAt=0;this.cfRestBusy=false;this.cfWatchdog=null;}
   authHeaders(path="/trade-api/ws/v2"){const ts=Date.now().toString();return {"KALSHI-ACCESS-KEY":this.c.kalshiKeyId,"KALSHI-ACCESS-TIMESTAMP":ts,"KALSHI-ACCESS-SIGNATURE":signRequest(this.c.kalshiPrivateKey,ts,path)};}
   async discoverMarkets(){const u=this.c.kalshiBase+"/markets?series_ticker="+encodeURIComponent(this.c.kalshiSeries)+"&status=open&limit=100";const r=await fetch(u);if(!r.ok)throw new Error("Kalshi discovery HTTP "+r.status);const d=await r.json(),all=d.markets||[],now=Date.now();const active=all.filter(x=>x.status==="active"&&new Date(x.close_time).getTime()>now).sort((a,b)=>new Date(a.close_time)-new Date(b.close_time))[0];const nextActive=active?.ticker||null;if(state.kalshi.activeMarketTicker!==nextActive){state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;}state.kalshi.activeMarketTicker=nextActive;return all.map(x=>x.ticker).filter(Boolean);}
   async reconcileMarkets(){const markets=await this.discoverMarkets();state.kalshi.markets=markets;if(!this.ws||this.ws.readyState!==WebSocket.OPEN)return;const current=new Set(markets),stale=[...this.subscribedBooks].filter(t=>!current.has(t));if(stale.length){this.ws.send(JSON.stringify({id:this.id++,cmd:"unsubscribe",params:{channels:["ticker","trade"],market_tickers:stale}}));this.ws.send(JSON.stringify({id:this.id++,cmd:"unsubscribe",params:{channels:["orderbook_delta"],market_tickers:stale}}));for(const t of stale){this.subscribedBooks.delete(t);this.subscribedMarketData?.delete(t);this.books.delete(t);}}this.subscribeMarketData(markets);this.subscribeBooks(markets);}
@@ -91,7 +91,7 @@ export class KalshiFeed{
     return new Promise((resolve,reject)=>{
       this.ws=new WebSocket(this.c.kalshiWs,{headers:this.authHeaders()});let opened=false;
       this.ws.on("open",()=>{
-        opened=true;this.resyncing.clear();for(const timer of this.resyncTimers.values())clearTimeout(timer);this.resyncTimers.clear();this.resyncMarkets.clear();this.recoveryMaxSeq.clear();state.kalshi.bookRecoveryStatus="IDLE";state.kalshi.bookRecoveryPendingTickers=[];state.kalshi.bookRecoveryStartedAt=null;state.kalshi.lastRecoveryError=null;state.kalshi.connected=true;state.kalshi.error=null;this.subscribedBooks.clear();this.subscribedMarketData=new Set();
+        opened=true;this.resyncing.clear();for(const timer of this.resyncTimers.values())clearTimeout(timer);this.resyncTimers.clear();this.resyncMarkets.clear();this.recoveryMaxSeq.clear();this.recoveryStates.clear();state.kalshi.bookRecoveryStatus="IDLE";state.kalshi.bookRecoveryPendingTickers=[];state.kalshi.bookRecoveryStartedAt=null;state.kalshi.lastRecoveryError=null;state.kalshi.connected=true;state.kalshi.error=null;this.subscribedBooks.clear();this.subscribedMarketData=new Set();
         this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["market_lifecycle_v2"]}}));
         this.ws.send(JSON.stringify({id:this.id++,cmd:"subscribe",params:{channels:["cfbenchmarks_value"],index_ids:["BRTI"]}}));
         state.cfbenchmarks.configured=true;this.seq.clear();this.books.clear();
@@ -157,45 +157,79 @@ export class KalshiFeed{
         }catch(e){state.kalshi.error="message parse: "+e.message;}
       });
       this.ws.on("error",e=>{state.kalshi.error=e.message;});
-      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.seq.clear();this.subscribedBooks.clear();for(const timer of this.resyncTimers.values())clearTimeout(timer);this.resyncTimers.clear();this.resyncing.clear();this.resyncMarkets.clear();resolve();});
+      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.seq.clear();this.subscribedBooks.clear();for(const timer of this.resyncTimers.values())clearTimeout(timer);this.resyncTimers.clear();this.resyncing.clear();this.resyncMarkets.clear();this.recoveryStates.clear();resolve();});
       this.ws.on("unexpected-response",(_req,res)=>reject(new Error("Kalshi WS HTTP "+res.statusCode)));
     });
   }
   checkOrderbookSequence(message){
-    const sid=Number(message.sid),seq=Number(message.seq),type=message.type,ticker=message.msg?.market_ticker;
+    const sid=Number(message.sid),seq=Number(message.seq),type=message.type,ticker=message.msg?.market_ticker,d=message.msg||{};
     if(!Number.isInteger(sid)||!Number.isInteger(seq)){state.kalshi.error="Orderbook message missing subscription sid/sequence; reconnecting for a clean snapshot.";this.ws?.close();return false;}
-    const previous=this.seq.get(sid),pending=this.resyncing.has(sid),remaining=this.resyncMarkets.get(sid);
-    if(pending){
-      // During recovery, ignore deltas for markets whose replacement snapshot
-      // has not arrived yet. Continue applying deltas for markets already rebuilt.
-      if(type==="orderbook_snapshot"){
-        if(remaining)remaining.delete(ticker);state.kalshi.bookRecoveryPendingTickers=remaining?[...remaining]:[];
-        this.seq.set(sid,seq);
-        if(!remaining||remaining.size===0){
-          this.resyncing.delete(sid);this.resyncMarkets.delete(sid);
-          const timer=this.resyncTimers.get(sid);if(timer)clearTimeout(timer);this.resyncTimers.delete(sid);
-          const maxSeq=Math.max(seq,this.recoveryMaxSeq.get(sid)||seq);this.seq.set(sid,maxSeq);this.recoveryMaxSeq.delete(sid);
-          state.kalshi.bookRecoveryStatus="RECOVERED";state.kalshi.bookRecoveryPendingTickers=[];state.kalshi.bookRecoveryCompletedAt=new Date().toISOString();state.kalshi.recoveredSnapshots=(state.kalshi.recoveredSnapshots||0)+1;state.kalshi.lastRecoveryError=null;state.kalshi.error=null;
-        }
-        return true;
+    const recovery=this.recoveryStates.get(sid);
+    if(recovery){
+      // The subscription sequence is global across this order-book channel. Buffer
+      // every delta while snapshots are in flight; skipping deltas would silently
+      // leave already-snapshotted books behind the sequence cursor.
+      if(seq!==recovery.lastSeq+1){
+        state.kalshi.bookRecoveryStatus="FAILED";
+        state.kalshi.lastRecoveryError="Sequence gap continued during snapshot recovery (expected "+(recovery.lastSeq+1)+", received "+seq+"); reconnecting for a clean subscription.";
+        state.kalshi.error=state.kalshi.lastRecoveryError;
+        state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
+        this.ws?.close();return false;
       }
-      this.recoveryMaxSeq.set(sid,Math.max(seq,this.recoveryMaxSeq.get(sid)||seq));
+      recovery.lastSeq=seq;
+      if(type==="orderbook_snapshot"){
+        if(!ticker||!recovery.pending.has(ticker)){
+          state.kalshi.bookRecoveryStatus="FAILED";
+          state.kalshi.lastRecoveryError="Unexpected Kalshi recovery snapshot for an unrequested market; reconnecting.";
+          state.kalshi.error=state.kalshi.lastRecoveryError;this.ws?.close();return false;
+        }
+        recovery.pending.delete(ticker);recovery.snapshotSeq.set(ticker,seq);
+        this.handleBook("orderbook_snapshot",d,seq,sid);
+        state.kalshi.bookRecoveryPendingTickers=[...recovery.pending];
+        if(recovery.pending.size===0){
+          // Replay only deltas newer than each market's own replacement snapshot.
+          // This preserves updates received while other markets were still syncing.
+          recovery.buffered.sort((a,b)=>a.seq-b.seq);
+          for(const item of recovery.buffered){
+            const baseline=recovery.snapshotSeq.get(item.ticker);
+            if(baseline!==undefined&&item.seq>baseline)this.handleBook("orderbook_delta",item.msg,item.seq,sid);
+          }
+          this.seq.set(sid,recovery.lastSeq);this.recoveryStates.delete(sid);this.resyncing.delete(sid);this.resyncMarkets.delete(sid);
+          const timer=this.resyncTimers.get(sid);if(timer)clearTimeout(timer);this.resyncTimers.delete(sid);
+          state.kalshi.bookRecoveryStatus="RECOVERED";state.kalshi.bookRecoveryPendingTickers=[];
+          state.kalshi.bookRecoveryCompletedAt=new Date().toISOString();
+          state.kalshi.recoveredSnapshots=(state.kalshi.recoveredSnapshots||0)+recovery.snapshotSeq.size;
+          state.kalshi.lastRecoveryError=null;state.kalshi.error=null;
+        }
+        return false;
+      }
+      if(type==="orderbook_delta"){
+        recovery.buffered.push({ticker,seq,msg:d});
+        return false;
+      }
       return false;
     }
+    const previous=this.seq.get(sid);
     if(previous!==undefined&&seq!==previous+1){
       this.resyncing.add(sid);this.seq.set(sid,seq);
-      state.kalshi.sequenceGaps++;state.kalshi.bookRecoveryStatus="RECOVERING";state.kalshi.bookRecoveryStartedAt=new Date().toISOString();state.kalshi.bookRecoveryCompletedAt=null;state.kalshi.lastSequenceGapAt=state.kalshi.bookRecoveryStartedAt;state.kalshi.error="Kalshi orderbook sequence gap on subscription "+sid+" (expected "+(previous+1)+", received "+seq+"); requesting fresh snapshots without restarting the feed.";
+      state.kalshi.sequenceGaps++;state.kalshi.bookRecoveryStatus="RECOVERING";
+      state.kalshi.bookRecoveryStartedAt=new Date().toISOString();state.kalshi.bookRecoveryCompletedAt=null;
+      state.kalshi.lastSequenceGapAt=state.kalshi.bookRecoveryStartedAt;
+      state.kalshi.error="Kalshi orderbook sequence gap on subscription "+sid+" (expected "+(previous+1)+", received "+seq+"); requesting complete snapshots and buffering deltas.";
       state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
-      // Retain last-known books for diagnostics/display continuity. They are not
-      // considered live: the active-book timestamp is invalidated until snapshots arrive.
       const tickers=[...this.subscribedBooks].filter(t=>state.kalshi.markets.includes(t));
+      if(!tickers.length){state.kalshi.bookRecoveryStatus="FAILED";state.kalshi.lastRecoveryError="No subscribed Kalshi books available for snapshot recovery.";this.ws?.close();return false;}
+      this.recoveryStates.set(sid,{pending:new Set(tickers),snapshotSeq:new Map(),buffered:[],lastSeq:seq});
       this.resyncMarkets.set(sid,new Set(tickers));state.kalshi.bookRecoveryPendingTickers=[...tickers];
-      if(!tickers.length){this.ws?.close();return false;}
       try{
         this.ws?.send(JSON.stringify({id:this.id++,cmd:"update_subscription",params:{sids:[sid],market_tickers:tickers,action:"get_snapshot"}}));
-      }catch(e){state.kalshi.error="Snapshot recovery request failed: "+e.message;this.ws?.close();return false;}
+      }catch(e){state.kalshi.bookRecoveryStatus="FAILED";state.kalshi.lastRecoveryError="Snapshot recovery request failed: "+e.message;state.kalshi.error=state.kalshi.lastRecoveryError;this.ws?.close();return false;}
       const timer=setTimeout(()=>{
-        if(this.resyncing.has(sid)){state.kalshi.bookRecoveryStatus="FAILED";state.kalshi.lastRecoveryError="Kalshi orderbook snapshot recovery timed out; reconnecting for a clean feed.";state.kalshi.error=state.kalshi.lastRecoveryError;this.ws?.close();}
+        if(this.recoveryStates.has(sid)){
+          state.kalshi.bookRecoveryStatus="FAILED";
+          state.kalshi.lastRecoveryError="Kalshi orderbook snapshot recovery timed out with "+this.recoveryStates.get(sid).pending.size+" pending markets; reconnecting.";
+          state.kalshi.error=state.kalshi.lastRecoveryError;this.ws?.close();
+        }
       },8000);
       timer.unref?.();this.resyncTimers.set(sid,timer);
       return false;
