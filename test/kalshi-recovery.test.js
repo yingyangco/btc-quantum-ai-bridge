@@ -59,3 +59,47 @@ test("Kalshi recovery fails closed if sequence continuity breaks while snapshots
   assert.match(state.kalshi.lastRecoveryError,/continued during snapshot recovery/);
   assert.equal(isClosed(),true);
 });
+
+
+test("Kalshi recovery handles repeated gaps and keeps independent subscription recoveries visible",()=>{
+  const {feed}=makeFeed();
+  feed.subscribedBooks=new Set(["A","B","C"]);
+  state.kalshi.markets=["A","B","C"];
+  feed.checkOrderbookSequence({sid:20,seq:10,type:"orderbook_delta",msg:{market_ticker:"A"}});
+  feed.checkOrderbookSequence({sid:20,seq:12,type:"orderbook_delta",msg:{market_ticker:"A"}});
+  feed.checkOrderbookSequence({sid:21,seq:100,type:"orderbook_delta",msg:{market_ticker:"C"}});
+  feed.checkOrderbookSequence({sid:21,seq:102,type:"orderbook_delta",msg:{market_ticker:"C"}});
+  assert.equal(state.kalshi.bookRecoveryStatus,"RECOVERING");
+  assert.deepEqual(new Set(state.kalshi.bookRecoveryPendingTickers),new Set(["A","B","C"]));
+  feed.checkOrderbookSequence({sid:20,seq:13,type:"orderbook_snapshot",msg:{market_ticker:"A",yes:[[0.5,10]],no:[]}});
+  feed.checkOrderbookSequence({sid:20,seq:14,type:"orderbook_snapshot",msg:{market_ticker:"B",yes:[[0.4,5]],no:[]}});
+  assert.equal(state.kalshi.bookRecoveryStatus,"RECOVERING");
+  assert.deepEqual(state.kalshi.bookRecoveryPendingTickers,["C"]);
+  feed.checkOrderbookSequence({sid:21,seq:103,type:"orderbook_snapshot",msg:{market_ticker:"C",yes:[[0.3,4]],no:[]}});
+  assert.equal(state.kalshi.bookRecoveryStatus,"RECOVERED");
+  assert.deepEqual(state.kalshi.bookRecoveryPendingTickers,[]);
+  feed.checkOrderbookSequence({sid:20,seq:15,type:"orderbook_delta",msg:{market_ticker:"A",side:"yes",price_dollars:"0.50",delta_fp:"1"}});
+  feed.handleBook("orderbook_delta",{market_ticker:"A",side:"yes",price_dollars:"0.50",delta_fp:"1"},15,20);
+  assert.equal(feed.books.get("A").yes.get(0.5),11);
+  feed.checkOrderbookSequence({sid:20,seq:17,type:"orderbook_delta",msg:{market_ticker:"A"}});
+  assert.equal(state.kalshi.bookRecoveryStatus,"RECOVERING");
+  feed.checkOrderbookSequence({sid:20,seq:18,type:"orderbook_snapshot",msg:{market_ticker:"A",yes:[[0.5,20]],no:[]}});
+  feed.checkOrderbookSequence({sid:20,seq:19,type:"orderbook_snapshot",msg:{market_ticker:"B",yes:[[0.4,8]],no:[]}});
+  feed.checkOrderbookSequence({sid:20,seq:20,type:"orderbook_snapshot",msg:{market_ticker:"C",yes:[[0.3,6]],no:[]}});
+  assert.equal(state.kalshi.bookRecoveryStatus,"RECOVERED");
+  assert.equal(feed.books.get("A").yes.get(0.5),20);
+  assert.equal(state.kalshi.recoveredSnapshots,6);
+});
+
+test("Kalshi reconnect reset clears all sequence and in-flight recovery state",()=>{
+  const {feed}=makeFeed();
+  feed.checkOrderbookSequence({sid:30,seq:1,type:"orderbook_delta",msg:{market_ticker:"A"}});
+  feed.checkOrderbookSequence({sid:30,seq:3,type:"orderbook_delta",msg:{market_ticker:"A"}});
+  assert.equal(state.kalshi.bookRecoveryStatus,"RECOVERING");
+  feed.resetConnectionState();
+  assert.equal(state.kalshi.bookRecoveryStatus,"IDLE");
+  assert.deepEqual(state.kalshi.bookRecoveryPendingTickers,[]);
+  assert.equal(feed.recoveryStates.size,0);
+  assert.equal(feed.seq.size,0);
+  assert.equal(feed.books.size,0);
+});
