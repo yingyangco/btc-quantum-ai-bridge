@@ -184,7 +184,7 @@ export class KalshiFeed{
       this.resyncMarkets.set(sid,new Set(tickers));
       if(!tickers.length){this.ws?.close();return false;}
       try{
-        this.ws?.send(JSON.stringify({id:this.id++,cmd:"update_subscription",params:{sids:[sid],market_tickers:tickers,action:"get_snapshot"}}));
+        this.ws?.send(JSON.stringify({id:this.id++,cmd:"update_subscription",params:{sid,market_tickers:tickers,action:"get_snapshot"}}));
       }catch(e){state.kalshi.error="Snapshot recovery request failed: "+e.message;this.ws?.close();return false;}
       const timer=setTimeout(()=>{
         if(this.resyncing.has(sid)){state.kalshi.error="Kalshi orderbook snapshot recovery timed out; reconnecting for a clean feed.";this.ws?.close();}
