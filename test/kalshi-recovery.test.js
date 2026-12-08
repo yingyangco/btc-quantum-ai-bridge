@@ -13,6 +13,8 @@ function makeFeed(){
   feed.ws={readyState:1,send:x=>sent.push(JSON.parse(x)),close:()=>{closed=true;}};
   feed.subscribedBooks=new Set(["A","B"]);
   state.kalshi.markets=["A","B"];
+  feed.subscriptionMarkets.set(7,new Set(["A","B"]));
+  feed.subscriptionMarkets.set(8,new Set(["A","B"]));
   state.kalshi.activeMarketTicker="A";
   state.kalshi.activeMarketBookAt=null;
   state.kalshi.activeMarketBookTicker=null;
@@ -64,6 +66,8 @@ test("Kalshi recovery fails closed if sequence continuity breaks while snapshots
 test("Kalshi recovery handles repeated gaps and keeps independent subscription recoveries visible",()=>{
   const {feed}=makeFeed();
   feed.subscribedBooks=new Set(["A","B","C"]);
+  feed.subscriptionMarkets.set(20,new Set(["A","B"]));
+  feed.subscriptionMarkets.set(21,new Set(["C"]));
   state.kalshi.markets=["A","B","C"];
   feed.checkOrderbookSequence({sid:20,seq:10,type:"orderbook_delta",msg:{market_ticker:"A"}});
   feed.checkOrderbookSequence({sid:20,seq:12,type:"orderbook_delta",msg:{market_ticker:"A"}});
@@ -85,10 +89,9 @@ test("Kalshi recovery handles repeated gaps and keeps independent subscription r
   assert.equal(state.kalshi.bookRecoveryStatus,"RECOVERING");
   feed.checkOrderbookSequence({sid:20,seq:18,type:"orderbook_snapshot",msg:{market_ticker:"A",yes:[[0.5,20]],no:[]}});
   feed.checkOrderbookSequence({sid:20,seq:19,type:"orderbook_snapshot",msg:{market_ticker:"B",yes:[[0.4,8]],no:[]}});
-  feed.checkOrderbookSequence({sid:20,seq:20,type:"orderbook_snapshot",msg:{market_ticker:"C",yes:[[0.3,6]],no:[]}});
   assert.equal(state.kalshi.bookRecoveryStatus,"RECOVERED");
   assert.equal(feed.books.get("A").yes.get(0.5),20);
-  assert.equal(state.kalshi.recoveredSnapshots,6);
+  assert.equal(state.kalshi.recoveredSnapshots,5);
 });
 
 test("Kalshi reconnect reset clears all sequence and in-flight recovery state",()=>{
@@ -100,6 +103,7 @@ test("Kalshi reconnect reset clears all sequence and in-flight recovery state",(
   assert.equal(state.kalshi.bookRecoveryStatus,"IDLE");
   assert.deepEqual(state.kalshi.bookRecoveryPendingTickers,[]);
   assert.equal(feed.recoveryStates.size,0);
+  assert.equal(feed.subscriptionMarkets.size,0);
   assert.equal(feed.seq.size,0);
   assert.equal(feed.books.size,0);
 });
