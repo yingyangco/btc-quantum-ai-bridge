@@ -161,18 +161,20 @@ export class KalshiFeed{
         }catch(e){state.kalshi.error="message parse: "+e.message;}
       });
       this.ws.on("error",e=>{state.kalshi.error=e.message;});
-      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.resetConnectionState();resolve();});
+      this.ws.on("close",()=>{state.kalshi.connected=false;state.cfbenchmarks.connected=false;if(this.marketRefreshTimer)clearInterval(this.marketRefreshTimer);this.marketRefreshTimer=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;this.resetConnectionState(true);resolve();});
       this.ws.on("unexpected-response",(_req,res)=>reject(new Error("Kalshi WS HTTP "+res.statusCode)));
     });
   }
-  resetConnectionState(){
+  resetConnectionState(preserveFailure=false){
+    const failedStatus=state.kalshi.bookRecoveryStatus==="FAILED"||this.recoveryStates.size>0;
+    const failureMessage=state.kalshi.lastRecoveryError||"Kalshi connection closed during snapshot recovery.";
     for(const timer of this.resyncTimers.values())clearTimeout(timer);
     this.resyncTimers.clear();this.resyncing.clear();this.resyncMarkets.clear();
     this.recoveryMaxSeq.clear();this.recoveryStates.clear();this.seq.clear();this.books.clear();
     this.subscribedBooks.clear();this.subscribedMarketData=new Set();this.subscriptionMarkets.clear();this.pendingBookSubscriptions.clear();
-    state.kalshi.bookRecoveryStatus="IDLE";state.kalshi.bookRecoveryPendingTickers=[];
+    state.kalshi.bookRecoveryStatus=preserveFailure&&failedStatus?"FAILED":"IDLE";state.kalshi.bookRecoveryPendingTickers=[];
     state.kalshi.bookRecoveryStartedAt=null;state.kalshi.bookRecoveryCompletedAt=null;
-    state.kalshi.lastRecoveryError=null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
+    state.kalshi.lastRecoveryError=preserveFailure&&failedStatus?failureMessage:null;state.kalshi.activeMarketBookAt=null;state.kalshi.activeMarketBookTicker=null;
   }
   syncRecoveryStatus(completed=false){
     const pending=new Set();
