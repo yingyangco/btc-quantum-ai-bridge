@@ -3,7 +3,7 @@ import {state} from "./state.js";
 import {TIMEFRAMES} from "./aggregator.js";
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 export class BinanceFeed {
-  constructor(c,q,a){this.c=c;this.q=q;this.a=a;this.ws=null;this.depth=new Map();this.lastUpdateId=0;this.buffer=[];this.stopping=false;this.syncing=false;}
+  constructor(c,q,a){this.c=c;this.q=q;this.a=a;this.ws=null;this.depth=new Map();this.lastUpdateId=0;this.buffer=[];this.stopping=false;this.syncing=false;this.lastSocketMessageAt=0;this.watchdog=null;}
   async bootstrapCandles(){
     for(const tf of Object.keys(TIMEFRAMES)){
       const r=await fetch(`${this.c.binanceRest}/api/v3/klines?symbol=${this.c.symbol}&interval=${tf}&limit=1000`);
@@ -69,17 +69,17 @@ export class BinanceFeed {
     return new Promise((resolve,reject)=>{
       const s=this.c.symbol.toLowerCase(),streams=[s+"@trade",s+"@depth@100ms",...Object.keys(TIMEFRAMES).map(tf=>s+"@kline_"+tf)];
       this.ws=new WebSocket(this.c.binanceWs+"?streams="+streams.join("/"));let opened=false;
-      this.ws.on("open",()=>{opened=true;state.binance.connected=true;state.binance.error=null;this.buffer=[];this.syncDepth();});
+      this.ws.on("open",()=>{opened=true;state.binance.connected=true;state.binance.error=null;this.buffer=[];this.lastSocketMessageAt=Date.now();this.watchdog=setInterval(()=>{if(this.ws?.readyState!==WebSocket.OPEN)return;const age=Date.now()-this.lastSocketMessageAt;if(age>15000){state.binance.error="Binance WebSocket has been silent for "+age+" ms; reconnecting to restore live trades.";console.warn(JSON.stringify({event:"binance_ws_silence_reconnect",age_ms:age}));this.ws.close();}},5000);this.watchdog.unref?.();this.syncDepth();});
       this.ws.on("message",raw=>{
         try{
-          const d=JSON.parse(raw.toString()).data;if(!d)return;state.binance.lastMessageAt=new Date().toISOString();
+          const d=JSON.parse(raw.toString()).data;if(!d)return;this.lastSocketMessageAt=Date.now();state.binance.lastMessageAt=new Date().toISOString();
           if(d.e==="trade"){const ts=d.T,price=+d.p,qty=+d.q,maker=!!d.m;this.q.addTick({source:"binance",symbol:this.c.symbol,price,size:qty,side:maker?"sell":"buy",event_ts:new Date(ts).toISOString(),payload:{trade_id:d.t}});state.binance.lastTradeAt=new Date().toISOString();state.counters.trades++;this.a.addTrade(price,qty,ts,maker);}
           else if(d.e==="depthUpdate"){this.buffer.push(d);if(this.buffer.length>10000)this.buffer=this.buffer.slice(-2000);if(state.binance.depthSynced){this.applyDepth(d);if(state.binance.depthSynced)this.publishDepth();}else if(this.lastUpdateId>0){if(d.u<=this.lastUpdateId)return;if(d.U<=this.lastUpdateId+1&&d.u>=this.lastUpdateId+1){state.binance.depthSynced=true;this.applyDepth(d);if(state.binance.depthSynced)this.publishDepth();}else if(!this.syncing){this.lastUpdateId=0;this.syncDepth();}}else if(!this.syncing)this.syncDepth();}
           else if(d.e==="kline"&&d.k){const k=d.k;this.q.addCandle({source:"binance",symbol:this.c.symbol,timeframe:k.i,open_ts:new Date(k.t).toISOString(),close_ts:new Date(k.T).toISOString(),open:+k.o,high:+k.h,low:+k.l,close:+k.c,volume:+k.v,quote_volume:+k.q,trades:+k.n,is_closed:!!k.x});state.binance.lastCandleAt=new Date().toISOString();}
         }catch(e){state.binance.error="message parse: "+e.message;}
       });
       this.ws.on("error",e=>{state.binance.error=e.message;});
-      this.ws.on("close",()=>{state.binance.connected=false;state.binance.depthSynced=false;this.lastUpdateId=0;opened?resolve():reject(new Error("Binance socket closed before open"));});
+      this.ws.on("close",()=>{if(this.watchdog)clearInterval(this.watchdog);this.watchdog=null;state.binance.connected=false;state.binance.depthSynced=false;this.lastUpdateId=0;if(opened&&!this.stopping)reject(new Error("Binance WebSocket closed; reconnect with backoff"));else if(!opened)reject(new Error("Binance socket closed before open"));else resolve();});
       this.ws.on("unexpected-response",(_req,res)=>reject(new Error("Binance WS HTTP "+res.statusCode)));
     });
   }
