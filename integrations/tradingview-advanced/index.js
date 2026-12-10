@@ -21,7 +21,7 @@ const server = http.createServer(async (req,res) => {
       if(!q) return send(400,{ok:false,error:"q_required"});
       const key="s:"+q+":"+(url.searchParams.get("filter")||"");
       if(cache.has(key)&&Date.now()-cache.get(key).at<30000)return send(200,{ok:true,data:cache.get(key).data});
-      const data=await TradingView.searchMarket(q,url.searchParams.get("filter")||"");
+      const data=await TradingView.searchMarketV3(q,url.searchParams.get("filter")||"");
       cache.set(key,{at:Date.now(),data});return send(200,{ok:true,data});
     }
     if(url.pathname==="/api/indicators/values" && req.method==="POST"){
@@ -107,7 +107,7 @@ const server = http.createServer(async (req,res) => {
     }
     const chart=url.pathname.match(/^\/api\/market\/(.+)$/);
     if(chart) {
-      const symbol=decodeURIComponent(chart[1]),timeframe=url.searchParams.get("timeframe")||"1",bars=Math.max(1,Math.min(1000,Number(url.searchParams.get("bars")||200)));
+      const symbol=decodeURIComponent(chart[1]),requestedTf=url.searchParams.get("timeframe")||"1",timeframe=({"1m":"1","5m":"5","15m":"15","30m":"30","1h":"60","4h":"240","1d":"D","1w":"W","1M":"M"})[requestedTf]||requestedTf,bars=Math.max(1,Math.min(1000,Number(url.searchParams.get("bars")||200)));
       const key="c:"+symbol+":"+timeframe+":"+bars;
       if(cache.has(key)&&Date.now()-cache.get(key).at<5000)return send(200,{ok:true,data:cache.get(key).data});
       const client=new TradingView.Client(token);
