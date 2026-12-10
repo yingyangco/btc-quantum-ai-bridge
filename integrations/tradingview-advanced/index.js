@@ -2,7 +2,7 @@ import http from "node:http";
 import { URL } from "node:url";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
-const TradingView = require("@mathieuc/tradingview");
+const TradingView = require(process.cwd() + "/node_modules/@mathieuc/tradingview/main.js");
 
 const PORT = Number(process.env.PORT || 3000);
 const SESSION = process.env.TRADINGVIEW_SESSION || process.env.SESSION || "";
