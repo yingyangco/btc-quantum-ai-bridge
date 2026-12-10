@@ -41,7 +41,9 @@ function getProvider(id) {
 function parseInstrument(symbol, assetClass) {
   const s = decodeURIComponent(symbol).trim().toUpperCase();
   if (!/^[A-Z0-9._@/-]{1,40}$/.test(s)) throw Object.assign(new Error("Invalid symbol"), { status: 400 });
-  const inferred = assetClass || (s.includes("/") ? (s.includes("USD") || s.includes("JPY") || s.includes("EUR") ? "forex" : "crypto") : (s.includes("@") ? "future" : "stock"));
+  const quote = s.split("/")[1] || "";
+  const forexQuotes = new Set(["USD", "EUR", "JPY", "GBP", "CHF", "CAD", "AUD", "NZD", "SGD", "HKD", "NOK", "SEK", "MXN"]);
+  const inferred = assetClass || (s.includes("@") ? "future" : (s.includes("/") ? (forexQuotes.has(quote) ? "forex" : "crypto") : "stock"));
   if (!["crypto", "stock", "forex", "future"].includes(inferred)) throw Object.assign(new Error("assetClass must be crypto, stock, forex, or future"), { status: 400 });
   return instrument(s, { assetClass: inferred });
 }
