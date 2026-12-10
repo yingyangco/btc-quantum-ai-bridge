@@ -10,6 +10,6 @@
     "start": "node index.js"
   },
   "dependencies": {
-    "@mathieuc/tradingview": "github:Mathieu2301/TradingView-API"
+    "@mathieuc/tradingview": "github:Mathieu2301/TradingView-API#dab33e15338aa365a162b9c2841dd67bbb857188"
   }
 }
