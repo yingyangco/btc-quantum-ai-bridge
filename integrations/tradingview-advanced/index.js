@@ -10,7 +10,8 @@ const cache = new Map();
 const server = http.createServer(async (req,res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   const send = (code,body) => {res.writeHead(code,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(body));};
-  if(req.method!=="GET") return send(405,{ok:false,error:"method_not_allowed"});
+  if(req.method!=="GET" && req.method!=="POST") return send(405,{ok:false,error:"method_not_allowed"});
+  let body={}; if(req.method==="POST"){const chunks=[];for await(const chunk of req)chunks.push(chunk);try{body=JSON.parse(Buffer.concat(chunks).toString("utf8")||"{}")}catch{return send(400,{ok:false,error:"invalid_json"})}}
   try {
     if(url.pathname==="/health") return send(200,{ok:true,service:"tradingview-advanced-api",authenticated:Boolean(SESSION),at:new Date().toISOString()});
     if(url.pathname==="/api/search") {
@@ -20,6 +21,42 @@ const server = http.createServer(async (req,res) => {
       if(cache.has(key)&&Date.now()-cache.get(key).at<30000)return send(200,{ok:true,data:cache.get(key).data});
       const data=await TradingView.searchMarket(q,url.searchParams.get("filter")||"");
       cache.set(key,{at:Date.now(),data});return send(200,{ok:true,data});
+    }
+    if(url.pathname==="/api/indicators" && req.method==="GET"){
+      const data=await TradingView.searchIndicator(url.searchParams.get("q")||"",SESSION,SIGNATURE);
+      return send(200,{ok:true,data});
+    }
+    if(url.pathname==="/api/indicators/private" && req.method==="GET"){
+      if(!SESSION)return send(424,{ok:false,error:"TradingView SESSION and SIGNATURE must be configured as Railway secrets for private indicators."});
+      const data=await TradingView.getPrivateIndicators(SESSION,SIGNATURE);
+      return send(200,{ok:true,data});
+    }
+    const indicatorMatch=url.pathname.match(/^\/api\/indicators\/([^/]+)$/);
+    if(indicatorMatch && req.method==="GET"){
+      if(!SESSION)return send(424,{ok:false,error:"TradingView SESSION and SIGNATURE must be configured as Railway secrets for private indicator details."});
+      const data=await TradingView.getIndicator(decodeURIComponent(indicatorMatch[1]),url.searchParams.get("version")||"last",SESSION,SIGNATURE);
+      return send(200,{ok:true,data});
+    }
+    if(url.pathname==="/api/user/info" && req.method==="GET"){
+      if(!SESSION)return send(424,{ok:false,error:"TradingView SESSION and SIGNATURE must be configured as Railway secrets."});
+      const data=await TradingView.getUser(SESSION,SIGNATURE); const {session,signature,...safe}=data;
+      return send(200,{ok:true,data:safe});
+    }
+    const drawingsMatch=url.pathname.match(/^\/api\/charts\/([^/]+)\/drawings$/);
+    if(drawingsMatch && req.method==="GET"){
+      if(!SESSION)return send(424,{ok:false,error:"TradingView SESSION and SIGNATURE must be configured as Railway secrets for chart drawings."});
+      const data=await TradingView.getDrawings(decodeURIComponent(drawingsMatch[1]),url.searchParams.get("symbol")||"",SESSION,SIGNATURE,url.searchParams.has("user_id")?Number(url.searchParams.get("user_id")):undefined,url.searchParams.get("chart_id")||"_shared");
+      return send(200,{ok:true,data});
+    }
+    if(url.pathname==="/api/scan/batch" && req.method==="GET"){
+      const symbols=(url.searchParams.get("symbols")||"").split(",").map(x=>x.trim()).filter(Boolean).slice(0,50);
+      if(!symbols.length)return send(400,{ok:false,error:"symbols_required"});
+      const columns=(url.searchParams.get("columns")||"").split(",").map(x=>x.trim()).filter(Boolean);
+      const data=await TradingView.batchScan(symbols,columns.length?columns:undefined);
+      return send(200,{ok:true,data});
+    }
+    if(url.pathname==="/api/token/status" && req.method==="GET"){
+      return send(200,{ok:true,configured:Boolean(SESSION),signature_configured:Boolean(SIGNATURE)});
     }
     const ta=url.pathname.match(/^\/api\/ta\/(.+)$/);
     if(ta) {
@@ -44,7 +81,7 @@ const server = http.createServer(async (req,res) => {
       const data={symbol,timeframe,bars_requested:bars,bars_returned:result.length,periods:result};
       cache.set(key,{at:Date.now(),data});return send(200,{ok:true,data});
     }
-    return send(404,{ok:false,error:"not_found",routes:["/health","/api/search?q=BTCUSDT","/api/market/BINANCE:BTCUSDT","/api/ta/BINANCE:BTCUSDT"]});
+    return send(404,{ok:false,error:"not_found",routes:["/health","/api/search?q=BTCUSDT","/api/market/BINANCE:BTCUSDT","/api/ta/BINANCE:BTCUSDT","/api/indicators?q=RSI","/api/indicators/private","/api/indicators/:id","/api/charts/:layout/drawings","/api/scan/batch?symbols=BINANCE:BTCUSDT"]});
   } catch(e) { return send(502,{ok:false,error:String(e?.message||e)}); }
 });
 server.listen(PORT,"0.0.0.0",()=>console.log("TradingView advanced API listening on "+PORT));
