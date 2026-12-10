@@ -47,14 +47,14 @@ const server = http.createServer(async (req,res) => {
     const drawingsMatch=url.pathname.match(/^\/api\/charts\/([^/]+)\/drawings$/);
     if(drawingsMatch && req.method==="GET"){
       if(!SESSION)return send(424,{ok:false,error:"TradingView SESSION and SIGNATURE must be configured as Railway secrets for chart drawings."});
-      const data=await TradingView.getDrawings(decodeURIComponent(drawingsMatch[1]),url.searchParams.get("symbol")||"",SESSION,SIGNATURE,url.searchParams.has("user_id")?Number(url.searchParams.get("user_id")):undefined,url.searchParams.get("chart_id")||"_shared");
+      const data=await TradingView.getDrawings(decodeURIComponent(drawingsMatch[1]),url.searchParams.get("symbol")||"",{id:url.searchParams.has("user_id")?Number(url.searchParams.get("user_id")):-1,session:SESSION,signature:SIGNATURE},url.searchParams.get("chart_id")||"_shared");
       return send(200,{ok:true,data});
     }
     if(url.pathname==="/api/scan/batch" && req.method==="GET"){
       const symbols=(url.searchParams.get("symbols")||"").split(",").map(x=>x.trim()).filter(Boolean).slice(0,50);
       if(!symbols.length)return send(400,{ok:false,error:"symbols_required"});
       const columns=(url.searchParams.get("columns")||"").split(",").map(x=>x.trim()).filter(Boolean);
-      const data=await TradingView.batchScan(symbols,columns.length?columns:undefined);
+      const data=await Promise.all(symbols.map(symbol=>TradingView.getTA(symbol)));
       return send(200,{ok:true,data});
     }
     if(url.pathname==="/api/token/status" && req.method==="GET"){
