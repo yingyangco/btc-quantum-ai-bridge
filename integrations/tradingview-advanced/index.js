@@ -24,6 +24,45 @@ const server = http.createServer(async (req,res) => {
       const data=await TradingView.searchMarket(q,url.searchParams.get("filter")||"");
       cache.set(key,{at:Date.now(),data});return send(200,{ok:true,data});
     }
+    if(url.pathname==="/api/indicators/values" && req.method==="POST"){
+      if(!SESSION)return send(424,{ok:false,error:"Configure TRADINGVIEW_SESSION and TRADINGVIEW_SIGNATURE as Railway secrets for custom indicator values."});
+      const symbol=String(body.symbol||"").trim(),timeframe=String(body.timeframe||"D"),ids=Array.isArray(body.indicator_ids)?body.indicator_ids.slice(0,20):[];
+      if(!symbol)return send(400,{ok:false,error:"symbol_required"});
+      const client=new TradingView.Client({token:SESSION,signature:SIGNATURE});
+      try{
+        const chart=new client.Session.Chart();
+        await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>reject(new Error("Symbol load timeout after 30 seconds")),30000);
+          chart.onSymbolLoaded(()=>{clearTimeout(timer);resolve()});
+          chart.onError((...e)=>{clearTimeout(timer);reject(new Error(e.join(" ")))});
+          chart.setMarket(symbol,{timeframe,range:100});
+        });
+        let targets=[];
+        if(ids.length){
+          for(const id of ids){try{const item=await TradingView.getIndicator(id,"last",SESSION,SIGNATURE);targets.push({id,name:item.description||id,instance:item})}catch(e){targets.push({id,name:id,error:String(e.message||e)})}}
+        }else{
+          const saved=await TradingView.getPrivateIndicators(SESSION,SIGNATURE);
+          for(const item of saved){try{const instance=await item.get();targets.push({id:item.id||instance.pineId,name:item.name||instance.description,instance})}catch(e){targets.push({id:item.id||"unknown",name:item.name||"unknown",error:String(e.message||e)})}}
+        }
+        const results=[];
+        for(const item of targets){
+          if(!item.instance){results.push({id:item.id,name:item.name,error:item.error});continue}
+          const study=new chart.Study(item.instance);
+          const values=await new Promise(resolve=>{
+            const timer=setTimeout(()=>resolve({error:"Indicator update timed out"}),30000);
+            study.onError((...e)=>{clearTimeout(timer);resolve({error:e.join(" ")})});
+            study.onReady(()=>study.onUpdate(()=>{
+              if(!study.periods||!study.periods.length)return;
+              clearTimeout(timer);
+              const recent=study.periods.slice(0,5).map(p=>({time:p.$time,values:Object.fromEntries(Object.entries(p).filter(([k])=>k!=="$time"))}));
+              resolve({latest_values:recent[0].values,time:recent[0].time,all_periods_count:study.periods.length,recent_periods:recent});
+            }));
+          });
+          results.push({id:item.id,name:item.name,...values});
+        }
+        return send(200,{ok:true,data:{symbol,timeframe,timestamp:new Date().toISOString(),indicators:results}});
+      }catch(e){return send(502,{ok:false,error:String(e.message||e)})}finally{try{client.end()}catch{}}
+    }
     if(url.pathname==="/api/indicators" && req.method==="GET"){
       const data=await TradingView.searchIndicator(url.searchParams.get("q")||"",SESSION,SIGNATURE);
       return send(200,{ok:true,data});
