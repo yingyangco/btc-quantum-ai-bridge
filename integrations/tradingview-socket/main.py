@@ -1,10 +1,12 @@
 import asyncio, json, os, random, re, string, time
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import requests
 import websockets
 
 app = FastAPI(title="BTC Quantum TradingView Socket API", version="1.0.0")
+app.add_middleware(CORSMiddleware, allow_origins=["https://btc-quantum-ai.hatchable.site"], allow_methods=["GET"], allow_headers=["*"])
 TV_WS = "wss://data.tradingview.com/socket.io/websocket"
 CATEGORIES = {"stock","futures","forex","cfd","crypto","index","economic"}
 
