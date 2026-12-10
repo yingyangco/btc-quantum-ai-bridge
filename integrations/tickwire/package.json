@@ -1,0 +1,15 @@
+{
+  "name": "btc-quantum-tickwire-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "tickwire": "^0.8.0"
+  }
+}
