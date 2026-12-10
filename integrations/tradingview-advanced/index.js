@@ -11,11 +11,40 @@ const token = SESSION ? { token: SESSION, signature: SIGNATURE } : {};
 const cache = new Map();
 const server = http.createServer(async (req,res) => {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-  const send = (code,body) => {res.writeHead(code,{"content-type":"application/json","cache-control":"no-store"});res.end(JSON.stringify(body));};
+  const send = (code,body) => {res.writeHead(code,{"content-type":"application/json","cache-control":"no-store","access-control-allow-origin":"https://btc-quantum-ai.hatchable.site","vary":"Origin"});res.end(JSON.stringify(body));};
+  if(req.method==="OPTIONS"){res.writeHead(204,{"access-control-allow-origin":"https://btc-quantum-ai.hatchable.site","access-control-allow-methods":"GET,POST,OPTIONS","access-control-allow-headers":"content-type","vary":"Origin"});return res.end();}
   if(req.method!=="GET" && req.method!=="POST") return send(405,{ok:false,error:"method_not_allowed"});
   let body={}; if(req.method==="POST"){const chunks=[];for await(const chunk of req)chunks.push(chunk);try{body=JSON.parse(Buffer.concat(chunks).toString("utf8")||"{}")}catch{return send(400,{ok:false,error:"invalid_json"})}}
   try {
     if(url.pathname==="/health") return send(200,{ok:true,service:"tradingview-advanced-api",authenticated:Boolean(SESSION),at:new Date().toISOString()});
+    if(url.pathname==="/api/research/context" && req.method==="GET"){
+      const symbol=(url.searchParams.get("symbol")||"BTC/USDT").trim().toUpperCase();
+      const tvSymbol=(url.searchParams.get("tv_symbol")||"BINANCE:BTCUSDT").trim().toUpperCase();
+      const timeframe=url.searchParams.get("timeframe")||"1m";
+      const allowedTf=new Set(["1m","5m","15m","30m","1h","4h","1d"]);
+      if(!/^[A-Z0-9._/-]{1,40}$/.test(symbol)||!/^[-A-Z0-9:_!./]{1,80}$/.test(tvSymbol)||!allowedTf.has(timeframe))return send(400,{ok:false,error:"invalid_symbol_or_timeframe"});
+      const tickwireBase="https://btc-quantum-tickwire-gateway-production.up.railway.app";
+      const fetchJson=async(url)=>{const r=await fetch(url,{headers:{accept:"application/json"},signal:AbortSignal.timeout(12000)});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error("HTTP "+r.status+" "+String(j.error||"upstream_error"));return j;};
+      const tvTf=({"1m":"1","5m":"5","15m":"15","30m":"30","1h":"60","4h":"240","1d":"D"})[timeframe];
+      const tasks=await Promise.allSettled([
+        fetchJson(tickwireBase+"/quote/binance/"+encodeURIComponent(symbol)),
+        fetchJson(tickwireBase+"/candles/binance/"+encodeURIComponent(symbol)+"?timeframe="+encodeURIComponent(timeframe)+"&limit=200"),
+        TradingView.getTA(tvSymbol,token),
+        (async()=>{const client=new TradingView.Client(token),chart=client.Session.Chart();try{return await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error("TradingView candle timeout")),20000);chart.onError((...e)=>{clearTimeout(timer);reject(new Error(e.join(" ")))});chart.onUpdate(()=>{const rows=Object.values(chart.periods||{}).sort((a,b)=>a.time-b.time);if(rows.length){clearTimeout(timer);resolve(rows.map(x=>({time:x.time,open:x.open,high:x.max,low:x.min,close:x.close,volume:x.volume})))}});chart.setMarket(tvSymbol,{timeframe:tvTf,range:200});})}finally{try{chart.delete();client.end()}catch{}}})(),
+        fetchJson("https://api.elections.kalshi.com/trade-api/v2/markets?limit=100&status=open&series_ticker=KXBTC15M")
+      ]);
+      const unpack=(index,source)=>{const x=tasks[index];return x.status==="fulfilled"?{ok:true,source,observed_at:new Date().toISOString(),data:x.value}:{ok:false,source,error:String(x.reason?.message||x.reason)};};
+      const k=unpack(4,"Kalshi market quotes");
+      const markets=(k.ok?(k.data.markets||[]):[]).filter(m=>/KXBTC15M/.test(String(m.ticker||""))&&["active","open"].includes(String(m.status||"").toLowerCase())&&Date.parse(m.close_time)>Date.now()).sort((a,b)=>Date.parse(a.close_time)-Date.parse(b.close_time));
+      const active=markets[0]||null;
+      const sources=[unpack(0,"TickWire Binance quote"),unpack(1,"TickWire Binance candles"),unpack(2,"TradingView technical analysis"),unpack(3,"TradingView candles"),{...k,data:{active_market:active,markets:markets.slice(0,10)}}];
+      const quote=sources[0].data?.quote||{};
+      const candles=sources[1].data?.candles||[];
+      const latestCandle=Array.isArray(candles)&&candles.length?candles[candles.length-1]:null;
+      const priceCandidates=[quote.last,quote.lastPrice,quote.price,quote.close,quote.markPrice].map(Number).filter(x=>Number.isFinite(x)&&x>0);
+      const latestPrice=priceCandidates[0]??Number(latestCandle?.close??NaN);
+      return send(200,{ok:sources.some(s=>s.ok),mode:"READ_ONLY_RESEARCH_CONTEXT",symbol,tv_symbol:tvSymbol,timeframe,generated_at:new Date().toISOString(),latest_price:Number.isFinite(latestPrice)?latestPrice:null,latest_candle:latestCandle,source_health:sources.map(s=>({source:s.source,ok:s.ok,error:s.error||null})),sources,settlement:{authority:"Kalshi official market result",independent_resolver:"/api/settlement/resolve",settlement_data_included:false,market_quotes_are_not_settlement:true},governance:{prediction_generated:false,training_data_written:false,automatic_promotion:false,live_execution:"DISABLED",note:"This context is research-only. Do not treat provider observations or Kalshi market quotes as official settlement outcomes."}});
+    }
     if(url.pathname==="/api/search") {
       const q=(url.searchParams.get("q")||"").trim();
       if(!q) return send(400,{ok:false,error:"q_required"});
