@@ -1,6 +1,8 @@
 import http from "node:http";
 import { URL } from "node:url";
-import TradingView from "@mathieuc/tradingview";
+import { createRequire } from "node:module";
+const require = createRequire(import.meta.url);
+const TradingView = require("@mathieuc/tradingview");
 
 const PORT = Number(process.env.PORT || 3000);
 const SESSION = process.env.TRADINGVIEW_SESSION || process.env.SESSION || "";
